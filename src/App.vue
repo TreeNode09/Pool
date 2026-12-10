@@ -1,16 +1,21 @@
 <template>
-  <HomeView v-if="page === 'home'" @start="openCapture" />
-  <CaptureView v-else :stream="captureStream" @back="closeCapture" />
+  <HomeView v-if="page === 'home'" v-model:debug="debug" @start="openCapture" />
+  <CaptureView v-else-if="page === 'capture'" :stream="captureStream" :debug="debug" @back="closeCapture" @result="openResult" />
+  <ResultView v-else :shot="shot" @back="backToCapture" />
   <div class="landscape">请竖屏使用</div>
 </template>
 
 <script setup>
-import { ref, shallowRef } from 'vue'
+import { defineAsyncComponent, ref, shallowRef } from 'vue'
 import HomeView from './HomeView.vue'
 import CaptureView from './CaptureView.vue'
 
+const ResultView = defineAsyncComponent(() => import('./ResultView.vue'))
+
 const page = ref('home')
+const debug = ref(false)
 const captureStream = shallowRef(null)
+const shot = shallowRef(null)
 
 function openCapture(stream) {
   captureStream.value = stream
@@ -20,6 +25,17 @@ function openCapture(stream) {
 function closeCapture() {
   page.value = 'home'
   captureStream.value = null
+}
+
+function openResult(payload) {
+  shot.value = payload
+  captureStream.value = null
+  page.value = 'result'
+}
+
+function backToCapture() {
+  shot.value = null
+  page.value = 'capture'
 }
 </script>
 
