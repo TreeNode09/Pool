@@ -5,7 +5,7 @@ const SAMPLED_SHORT_SIDE = 220
 
 // 实时预览的工作分辨率。短边更长时先缩小，四条边再映射回原图。
 // 拍照仍用原帧：传入不小于图像短边的值就不会再缩小。实验室不传时保持 540。
-export const LIVE_SHORT_SIDE = 360
+export const LIVE_SHORT_SIDE = 720
 const DETECT_SHORT_SIDE = 540
 
 const GAUSSIAN_SIGMA_X = 0.2

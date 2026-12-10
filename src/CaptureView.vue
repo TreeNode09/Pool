@@ -64,7 +64,7 @@ import { recognize } from './recognize.js'
 import { detectTable, LIVE_SHORT_SIDE } from './table.js'
 import { detectSimulatedTable } from './table-sim.js'
 
-const DETECT_SIDES = [180, 240, 300, 360, 420, 480, 540]
+const DETECT_SIDES = [180, 240, 300, 360, 420, 480, 540, 600, 660, 720]
 
 const props = defineProps({
   stream: { type: Object, default: null },
@@ -113,6 +113,10 @@ let detectTimes = []
 let detectMark = 0
 let fpsCount = 0
 let fpsWindowStart = 0
+let stableSides = null
+let stableDeadline = 0
+let stableWidth = 0
+let stableHeight = 0
 let presence = 0
 let presenceFrom = 0
 let presenceTo = 0
@@ -125,8 +129,15 @@ const portraitMedia = window.matchMedia('(orientation: portrait)')
 const FOCUS_MS = 250
 const DIM_AMOUNT = 0.45
 const FPS_WINDOW_MS = 500
+const DETECT_INTERVAL_MS = 1000 / 30
+const STABLE_ALPHA = 0.42
+const STABLE_SNAP = 0.04
+const STABLE_HOLD_MS = 200
 
-watch(shortSide, resetFps)
+watch(shortSide, () => {
+  resetFps()
+  clearStable()
+})
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
@@ -231,6 +242,7 @@ function pause(reason) {
   pauseReasons.add(reason)
   if (!wasRunning) return
   detectedSides.value = null
+  clearStable()
   if (!frozen.value) errorText.value = ''
   stopCamera()
 }
@@ -290,6 +302,7 @@ async function runTableDetections() {
     const viewHeight = overlay.height
     const crop = visibleCrop(video.videoWidth, video.videoHeight)
     const side = props.debug ? shortSide.value : LIVE_SHORT_SIDE
+    const started = performance.now()
     const frame = grabFrame(video, crop, side)
     if (!frame || frame.width < 2 || frame.height < 2) {
       await nextFrame()
@@ -299,15 +312,16 @@ async function runTableDetections() {
     let src = null
     try {
       src = cv.imread(frame)
-      const started = timeDetect || props.debug ? performance.now() : 0
+      const detectStarted = timeDetect || props.debug ? performance.now() : 0
       const sides = detectTable(cv, src, side)
-      if (started) noteDetect(performance.now() - started)
+      if (detectStarted) noteDetect(performance.now() - detectStarted)
       const current = overlayEl.value
       if (!alive) return
       if (!frozen.value && pauseReasons.size === 0 && current && current.width === viewWidth && current.height === viewHeight) {
-        detectedSides.value = sides
+        const scaled = sides
           ? scaleSides(sides, viewWidth / frame.width, viewHeight / frame.height)
           : null
+        detectedSides.value = stabilizeSides(scaled, viewWidth, viewHeight, performance.now())
       }
     } catch {
       if (!alive) return
@@ -315,8 +329,10 @@ async function runTableDetections() {
       if (src && !src.isDeleted?.()) src.delete()
     }
 
-    // 检测是同步的，让出一帧再抓最新画面，避免调用在主线程上排成一串。
-    await nextFrame()
+    // 最快 30 次检测。检测本身超过这个间隔时只让出一帧，避免任务堆在主线程上。
+    const rest = DETECT_INTERVAL_MS - (performance.now() - started)
+    if (rest > 0) await sleep(rest)
+    else await nextFrame()
   }
 }
 
@@ -367,6 +383,86 @@ function nextFrame() {
   return new Promise((resolve) => {
     requestAnimationFrame(resolve)
   })
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms)
+  })
+}
+
+function clearStable() {
+  stableSides = null
+  stableDeadline = 0
+  stableWidth = 0
+  stableHeight = 0
+}
+
+function stabilizeSides(sides, viewWidth, viewHeight, now) {
+  if (viewWidth < 2 || viewHeight < 2) return sides
+  if (stableWidth !== viewWidth || stableHeight !== viewHeight) {
+    stableSides = null
+    stableDeadline = 0
+  }
+  stableWidth = viewWidth
+  stableHeight = viewHeight
+  if (!sides) {
+    if (stableSides && now < stableDeadline) return stableSides
+    clearStable()
+    return null
+  }
+
+  stableDeadline = now + STABLE_HOLD_MS
+  const previous = stableSides?.map((side) => side.start)
+  if (!previous || previous.length !== sides.length) {
+    stableSides = sides
+    return sides
+  }
+
+  const aligned = alignQuad(previous, sides)
+  const mean = Math.sqrt(aligned.cost / sides.length)
+  const limit = Math.min(viewWidth, viewHeight) * STABLE_SNAP
+  const corners = mean > limit
+    ? aligned.corners
+    : previous.map((point, index) => [
+      point[0] + (aligned.corners[index][0] - point[0]) * STABLE_ALPHA,
+      point[1] + (aligned.corners[index][1] - point[1]) * STABLE_ALPHA,
+    ])
+  stableSides = corners.map((start, index) => ({
+    start,
+    end: corners[(index + 1) % corners.length],
+    kind: aligned.kinds[index],
+  }))
+  return stableSides
+}
+
+function alignQuad(previous, sides) {
+  const next = sides.map((side) => side.start)
+  const kinds = sides.map((side) => side.kind)
+  let best = null
+  let bestCost = Infinity
+  for (const reverse of [false, true]) {
+    const ring = reverse ? [...next].reverse() : next
+    const ringKinds = reverse ? [...kinds].reverse() : kinds
+    for (let shift = 0; shift < ring.length; shift++) {
+      let cost = 0
+      const corners = []
+      const orderedKinds = []
+      for (let index = 0; index < ring.length; index++) {
+        const point = ring[(index + shift) % ring.length]
+        corners.push(point)
+        orderedKinds.push(ringKinds[(index + shift) % ring.length])
+        const dx = point[0] - previous[index][0]
+        const dy = point[1] - previous[index][1]
+        cost += dx * dx + dy * dy
+      }
+      if (cost < bestCost) {
+        bestCost = cost
+        best = { corners, kinds: orderedKinds, cost }
+      }
+    }
+  }
+  return best
 }
 
 function sideLabel(side) {
