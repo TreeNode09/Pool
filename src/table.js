@@ -3,8 +3,9 @@
 
 const SAMPLED_SHORT_SIDE = 220
 
-// 实时检测的工作分辨率。短边更长时先缩小，四条边再映射回原图。
-// 摄像头严格取 540×720，短边与这里一致。
+// 实时预览的工作分辨率。短边更长时先缩小，四条边再映射回原图。
+// 拍照仍用原帧：传入不小于图像短边的值就不会再缩小。实验室不传时保持 540。
+export const LIVE_SHORT_SIDE = 360
 const DETECT_SHORT_SIDE = 540
 
 const GAUSSIAN_SIGMA_X = 0.2
@@ -78,8 +79,8 @@ export function kindLabel(kind) {
   return KIND_LABELS[kind] ?? kind
 }
 
-export function detectTable(cv, image) {
-  const { working, scaleX, scaleY } = downscale(cv, image)
+export function detectTable(cv, image, shortSide = DETECT_SHORT_SIDE) {
+  const { working, scaleX, scaleY } = downscale(cv, image, shortSide)
   try {
     const cloth = getCloth(cv, working)
     if (!cloth) return null
@@ -96,11 +97,11 @@ export function detectTable(cv, image) {
   }
 }
 
-function downscale(cv, image) {
-  const shortSide = Math.min(image.rows, image.cols)
-  if (shortSide <= DETECT_SHORT_SIDE) return { working: image, scaleX: 1, scaleY: 1 }
+function downscale(cv, image, shortSide) {
+  const short = Math.min(image.rows, image.cols)
+  if (short <= shortSide) return { working: image, scaleX: 1, scaleY: 1 }
 
-  const factor = DETECT_SHORT_SIDE / shortSide
+  const factor = shortSide / short
   const cols = Math.max(2, Math.round(image.cols * factor))
   const rows = Math.max(2, Math.round(image.rows * factor))
   const working = new cv.Mat()

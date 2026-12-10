@@ -7,11 +7,21 @@
             <path d="M6 6l18 18M24 6L6 24" />
           </svg>
         </button>
+        <div v-if="debug" class="debug">
+          <label class="resolution">
+            <span class="resolution-name">检测</span>
+            <select v-model.number="shortSide">
+              <option v-for="side in DETECT_SIDES" :key="side" :value="side">{{ sideLabel(side) }}</option>
+            </select>
+          </label>
+          <span class="fps">{{ fpsText || '— fps' }}</span>
+        </div>
       </header>
 
       <div class="stage">
         <div class="frame">
           <video
+            v-show="!frozen"
             ref="videoEl"
             class="preview"
             autoplay
@@ -19,6 +29,7 @@
             playsinline
             disablepictureinpicture
           ></video>
+          <canvas v-show="frozen" ref="stillEl" class="preview still"></canvas>
           <div ref="dimEl" class="dim"></div>
           <canvas ref="overlayEl" class="overlay"></canvas>
           <div v-if="flashKey" :key="flashKey" class="flash"></div>
@@ -31,9 +42,9 @@
           type="button"
           class="shutter"
           :data-mode="shutterMode"
-          aria-label="拍照"
+          :aria-label="phase === 'failed' ? '重拍' : '拍照'"
           :disabled="shutterMode !== 'ready'"
-          @click="capture"
+          @click="onShutter"
         >
           <svg class="shutter-ring" viewBox="0 0 100 100" aria-hidden="true">
             <circle cx="50" cy="50" r="48" />
@@ -46,33 +57,43 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { cameraErrorText, openCamera } from './camera.js'
 import { waitForOpencv } from './opencv.js'
-import { detectTable } from './table.js'
+import { recognize } from './recognize.js'
+import { detectTable, LIVE_SHORT_SIDE } from './table.js'
 import { detectSimulatedTable } from './table-sim.js'
+
+const DETECT_SIDES = [180, 240, 300, 360, 420, 480, 540]
 
 const props = defineProps({
   stream: { type: Object, default: null },
+  debug: { type: Boolean, default: false },
 })
-const emit = defineEmits(['back'])
+const emit = defineEmits(['back', 'result'])
 
 const TARGET_RATIO = 3 / 4
 
 const videoEl = ref(null)
+const stillEl = ref(null)
 const dimEl = ref(null)
 const overlayEl = ref(null)
 const ready = ref(false)
 const errorText = ref('')
 const flashKey = ref(0)
-const capturedFrame = shallowRef(null)
+const frozen = ref(false)
+const phase = ref('live')
 const detectedSides = ref(null)
+const shortSide = ref(LIVE_SHORT_SIDE)
+const fpsText = ref('')
 const simulate = false
 
 const EDGE_COLOR = '#fff'
 
 const canCapture = computed(() => shutterMode.value === 'ready')
 const shutterMode = computed(() => {
+  if (phase.value === 'working') return 'unavailable'
+  if (phase.value === 'failed') return 'ready'
   if (!ready.value || errorText.value) return 'unavailable'
   if (!detectedSides.value?.length) return 'searching'
   return 'ready'
@@ -86,6 +107,12 @@ let overlayObserver = null
 let shownSides = null
 let frameCanvas = null
 let frameCtx = null
+let shotToken = 0
+const timeDetect = window.matchMedia('(hover: hover) and (pointer: fine)').matches
+let detectTimes = []
+let detectMark = 0
+let fpsCount = 0
+let fpsWindowStart = 0
 let presence = 0
 let presenceFrom = 0
 let presenceTo = 0
@@ -97,6 +124,9 @@ const portraitMedia = window.matchMedia('(orientation: portrait)')
 
 const FOCUS_MS = 250
 const DIM_AMOUNT = 0.45
+const FPS_WINDOW_MS = 500
+
+watch(shortSide, resetFps)
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
@@ -201,7 +231,7 @@ function pause(reason) {
   pauseReasons.add(reason)
   if (!wasRunning) return
   detectedSides.value = null
-  errorText.value = ''
+  if (!frozen.value) errorText.value = ''
   stopCamera()
 }
 
@@ -251,10 +281,16 @@ async function runTableDetections() {
       continue
     }
 
+    if (frozen.value) {
+      await nextFrame()
+      continue
+    }
+
     const viewWidth = overlay.width
     const viewHeight = overlay.height
     const crop = visibleCrop(video.videoWidth, video.videoHeight)
-    const frame = grabFrame(video, crop)
+    const side = props.debug ? shortSide.value : LIVE_SHORT_SIDE
+    const frame = grabFrame(video, crop, side)
     if (!frame || frame.width < 2 || frame.height < 2) {
       await nextFrame()
       continue
@@ -263,10 +299,12 @@ async function runTableDetections() {
     let src = null
     try {
       src = cv.imread(frame)
-      const sides = detectTable(cv, src)
+      const started = timeDetect || props.debug ? performance.now() : 0
+      const sides = detectTable(cv, src, side)
+      if (started) noteDetect(performance.now() - started)
       const current = overlayEl.value
       if (!alive) return
-      if (pauseReasons.size === 0 && current && current.width === viewWidth && current.height === viewHeight) {
+      if (!frozen.value && pauseReasons.size === 0 && current && current.width === viewWidth && current.height === viewHeight) {
         detectedSides.value = sides
           ? scaleSides(sides, viewWidth / frame.width, viewHeight / frame.height)
           : null
@@ -282,9 +320,11 @@ async function runTableDetections() {
   }
 }
 
-function grabFrame(video, crop) {
-  const width = Math.max(1, Math.round(crop.sw))
-  const height = Math.max(1, Math.round(crop.sh))
+function grabFrame(video, crop, shortSide) {
+  const cropShort = Math.min(crop.sw, crop.sh)
+  const factor = shortSide && cropShort > shortSide ? shortSide / cropShort : 1
+  const width = Math.max(2, Math.round(crop.sw * factor))
+  const height = Math.max(2, Math.round(crop.sh * factor))
   if (!frameCanvas) {
     frameCanvas = document.createElement('canvas')
     frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true })
@@ -329,10 +369,47 @@ function nextFrame() {
   })
 }
 
+function sideLabel(side) {
+  return `${side}×${Math.round(side * 4 / 3)}`
+}
+
+function resetFps() {
+  fpsCount = 0
+  fpsWindowStart = 0
+  fpsText.value = ''
+}
+
+function noteDetect(elapsed) {
+  const now = performance.now()
+  if (props.debug) {
+    fpsCount += 1
+    if (!fpsWindowStart) fpsWindowStart = now
+    const span = now - fpsWindowStart
+    if (span >= FPS_WINDOW_MS) {
+      fpsText.value = `${(fpsCount * 1000 / span).toFixed(1)} fps`
+      fpsCount = 0
+      fpsWindowStart = now
+    }
+  }
+  if (!timeDetect) return
+  detectTimes.push(elapsed)
+  if (!detectMark) detectMark = now
+  if (now - detectMark < 2000 || detectTimes.length === 0) return
+  const average = detectTimes.reduce((sum, value) => sum + value, 0) / detectTimes.length
+  console.info(`台面检测 ${average.toFixed(1)} ms`)
+  detectTimes = []
+  detectMark = now
+}
+
 function paintSimulation(time) {
   const canvas = overlayEl.value
   if (!canvas) return
   if (syncOverlaySize(canvas)) detectedSides.value = null
+  if (frozen.value) {
+    canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height)
+    setDim(0)
+    return
+  }
   drawSides(canvas, detectedSides.value, time)
 }
 
@@ -450,19 +527,65 @@ function unit(from, to) {
   return { x: x / length, y: y / length }
 }
 
-function capture() {
+function onShutter() {
+  if (phase.value === 'failed') {
+    retake()
+    return
+  }
+  capture()
+}
+
+async function capture() {
   const video = videoEl.value
-  if (!canCapture.value || !video?.videoWidth || !video.videoHeight) return
+  if (!canCapture.value || phase.value !== 'live' || !video?.videoWidth || !video.videoHeight) return
 
   const crop = visibleCrop(video.videoWidth, video.videoHeight)
   const canvas = document.createElement('canvas')
-  canvas.width = Math.round(crop.sw)
-  canvas.height = Math.round(crop.sh)
-  const ctx = canvas.getContext('2d')
-  if (!ctx || canvas.width < 1 || canvas.height < 1) return
+  canvas.width = Math.max(1, Math.round(crop.sw))
+  canvas.height = Math.max(1, Math.round(crop.sh))
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx || canvas.width < 2 || canvas.height < 2) return
   ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height)
-  capturedFrame.value = canvas
+  const token = ++shotToken
+  frozen.value = true
+  phase.value = 'working'
+  errorText.value = '正在识别'
+  detectedSides.value = null
+  showStill(canvas)
   flashKey.value += 1
+  await nextFrame()
+  if (!alive || token !== shotToken) return
+  try {
+    const result = await recognize(canvas)
+    if (!alive || token !== shotToken) return
+    if (!result.ok) {
+      phase.value = 'failed'
+      errorText.value = result.message
+      return
+    }
+    emit('result', { canvas, result })
+  } catch (error) {
+    if (!alive || token !== shotToken) return
+    console.error(error)
+    phase.value = 'failed'
+    errorText.value = '识别失败'
+  }
+}
+
+function showStill(source) {
+  const still = stillEl.value
+  if (!still) return
+  still.width = source.width
+  still.height = source.height
+  still.getContext('2d')?.drawImage(source, 0, 0)
+}
+
+function retake() {
+  shotToken += 1
+  frozen.value = false
+  phase.value = 'live'
+  errorText.value = ''
+  detectedSides.value = null
 }
 
 function visibleCrop(videoWidth, videoHeight) {
@@ -523,6 +646,46 @@ function stopStream(target) {
   padding: 0 0.5rem;
 }
 
+.debug {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-width: 0;
+  margin-left: auto;
+}
+
+.resolution {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  color: var(--white);
+  font-size: 0.85rem;
+}
+
+.resolution-name {
+  flex: none;
+}
+
+.resolution select {
+  min-height: 2rem;
+  max-width: 7.5rem;
+  border: 0;
+  padding: 0 0.2rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.fps {
+  flex: none;
+  min-width: 4.6rem;
+  color: var(--main);
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
 .back {
   width: 2.75rem;
   height: 2.75rem;
@@ -576,6 +739,11 @@ function stopStream(target) {
   background: var(--black);
 }
 
+.still {
+  position: absolute;
+  inset: 0;
+}
+
 .dim {
   position: absolute;
   inset: 0;
@@ -610,6 +778,7 @@ function stopStream(target) {
   font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.5;
+  text-shadow: 0 1px 8px #000;
 }
 
 .bottom {

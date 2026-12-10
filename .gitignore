@@ -4,6 +4,7 @@ public/opencv.js
 public/opencv.js.download
 public/opencv_js.wasm
 public/opencv_js.wasm.download
+public/ort
 vendor/opencv.js
 vendor/opencv.js.download
 vendor/opencv.stamp
