@@ -7,18 +7,34 @@ import {
   tableRectangle,
   windowPeaks,
 } from './balls.js'
-import { getCandidates, readTable } from './coarse.js'
+import { getCandidates, readTable, toLightness } from './coarse.js'
+import { detectTable } from './table.js'
 import { SNOOKER } from './game.js'
 import { inferHeatmaps } from './model.js'
 
-export async function recognize(canvas, profile = SNOOKER) {
+export function locateTable(canvas) {
+  const cv = globalThis.cv
+  if (typeof cv?.imread !== 'function') throw new Error('OpenCV 还没有就绪')
+  const src = cv.imread(canvas)
+  try {
+    return detectTable(cv, src, Math.min(src.rows, src.cols))
+  } finally {
+    release(src)
+  }
+}
+
+export async function recognize(canvas, profile = SNOOKER, quadrilateral = null) {
   const cv = globalThis.cv
   if (typeof cv?.imread !== 'function') throw new Error('OpenCV 还没有就绪')
   const src = cv.imread(canvas)
   let table = null
   try {
-    table = readTable(cv, src)
+    await yieldToUi()
+    table = quadrilateral
+      ? { quadrilateral, lightness: toLightness(cv, src) }
+      : readTable(cv, src)
     if (!table) return { ok: false, message: '没有找到台面' }
+    await yieldToUi()
     const candidates = getCandidates(cv, src, table)
     if (candidates.length === 0) return { ok: false, message: '没有找到球' }
 
@@ -63,6 +79,12 @@ export async function recognize(canvas, profile = SNOOKER) {
     release(table?.lightness)
     release(src)
   }
+}
+
+function yieldToUi() {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => resolve())
+  })
 }
 
 function release(mat) {

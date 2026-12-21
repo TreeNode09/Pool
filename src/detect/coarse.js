@@ -91,7 +91,7 @@ export function getCandidates(cv, image, table) {
   }
 }
 
-function toLightness(cv, image) {
+export function toLightness(cv, image) {
   const rgb = new cv.Mat()
   const hls = new cv.Mat()
   try {

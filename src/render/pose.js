@@ -28,6 +28,27 @@ export function solveTablePose(cv, sides, imageWidth, imageHeight, bed) {
   return searchFocals(cv, object, correspondences, fine, imageWidth, imageHeight) ?? best
 }
 
+// 角点顺序已经和台面坐标对齐：近库从 (0,0) 到 (1,0)，再走到远端。只求这一种对应。
+export function solveAlignedPose(cv, imageCorners, bed, imageWidth, imageHeight) {
+  if (!imageCorners || imageCorners.length !== 4 || imageWidth < 2 || imageHeight < 2) return null
+  const x = bed.length / 2
+  const y = bed.width / 2
+  const object = [
+    [-x, -y, 0],
+    [-x, y, 0],
+    [x, y, 0],
+    [x, -y, 0],
+  ]
+  const images = [imageCorners]
+  const coarse = sampleRange(imageWidth * FOCAL_MIN_RATIO, imageWidth * FOCAL_MAX_RATIO, COARSE_FOCAL_STEPS)
+  let best = searchFocals(cv, object, images, coarse, imageWidth, imageHeight)
+  if (!best) return null
+  const step = (imageWidth * (FOCAL_MAX_RATIO - FOCAL_MIN_RATIO)) / (COARSE_FOCAL_STEPS - 1)
+  const fineMin = Math.max(imageWidth * FOCAL_MIN_RATIO, best.focalLength - step)
+  const fineMax = Math.min(imageWidth * FOCAL_MAX_RATIO, best.focalLength + step)
+  return searchFocals(cv, object, images, sampleRange(fineMin, fineMax, FINE_FOCAL_STEPS), imageWidth, imageHeight) ?? best
+}
+
 function searchFocals(cv, object, correspondences, focals, imageWidth, imageHeight) {
   const flags = typeof cv.SOLVEPNP_IPPE === 'number' ? cv.SOLVEPNP_IPPE : 6
   let best = null

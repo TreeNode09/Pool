@@ -1,4 +1,4 @@
-import { TABLE_BEDS } from './pose.js'
+import { TABLE_BEDS } from '../render/pose.js'
 import { BALL_ON_WIDTH, TABLE_ASPECT } from './balls.js'
 
 const bed = TABLE_BEDS.find((item) => item.id === 'snooker')
