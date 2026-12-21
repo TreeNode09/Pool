@@ -47,6 +47,29 @@ export function createTableView(canvas) {
   }
 }
 
+export function poseTransform(pose) {
+  const rotation = pose.rotation
+  const position = pose.position
+  const matrix = new THREE.Matrix4().set(
+    rotation[0], -rotation[3], -rotation[6], position[0],
+    rotation[1], -rotation[4], -rotation[7], position[1],
+    rotation[2], -rotation[5], -rotation[8], position[2],
+    0, 0, 0, 1,
+  )
+  const origin = new THREE.Vector3()
+  const quaternion = new THREE.Quaternion()
+  const scale = new THREE.Vector3()
+  matrix.decompose(origin, quaternion, scale)
+  return {
+    position: origin,
+    quaternion,
+    scale,
+    matrix,
+    fov: 2 * Math.atan(pose.height / (2 * pose.focalLength)) * 180 / Math.PI,
+    aspect: pose.width / pose.height,
+  }
+}
+
 function applyPose(camera, pose) {
   const rotation = pose.rotation
   const position = pose.position

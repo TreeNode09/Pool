@@ -7,20 +7,19 @@
             <path d="M6 6l18 18M24 6L6 24" />
           </svg>
         </button>
-        <div v-if="debug" class="debug">
-          <label class="resolution">
-            <span class="resolution-name">检测</span>
-            <select v-model.number="shortSide">
-              <option v-for="side in DETECT_SIDES" :key="side" :value="side">{{ sideLabel(side) }}</option>
-            </select>
-          </label>
-          <span class="fps">{{ fpsText || '— fps' }}</span>
-        </div>
       </header>
 
       <div class="stage">
         <div class="frame">
+          <img
+            v-if="photo"
+            v-show="!frozen"
+            class="preview contain"
+            :src="photo.url"
+            alt=""
+          />
           <video
+            v-else
             v-show="!frozen"
             ref="videoEl"
             class="preview"
@@ -29,7 +28,7 @@
             playsinline
             disablepictureinpicture
           ></video>
-          <canvas v-show="frozen" ref="stillEl" class="preview still"></canvas>
+          <canvas v-show="frozen" ref="stillEl" class="preview still" :class="{ contain: photo }"></canvas>
           <div ref="dimEl" class="dim"></div>
           <canvas ref="overlayEl" class="overlay"></canvas>
           <div v-if="flashKey" :key="flashKey" class="flash"></div>
@@ -42,14 +41,17 @@
           type="button"
           class="shutter"
           :data-mode="shutterMode"
-          :aria-label="phase === 'failed' ? '重拍' : '拍照'"
-          :disabled="shutterMode !== 'ready'"
+          :aria-label="buttonLabel"
+          :disabled="!buttonEnabled"
           @click="onShutter"
         >
           <svg class="shutter-ring" viewBox="0 0 100 100" aria-hidden="true">
             <circle cx="50" cy="50" r="48" />
           </svg>
           <span :key="flashKey" class="shutter-core" :class="{ 'is-pressed': flashKey }"></span>
+          <svg class="shutter-check" viewBox="0 0 30 30" aria-hidden="true">
+            <path d="M7 15.5l5.2 5.2L23 9.5" />
+          </svg>
         </button>
       </footer>
     </div>
@@ -57,18 +59,14 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { cameraErrorText, openCamera } from './camera.js'
-import { waitForOpencv } from './opencv.js'
-import { recognize } from './recognize.js'
-import { detectTable, LIVE_SHORT_SIDE } from './table.js'
-import { detectSimulatedTable } from './table-sim.js'
-
-const DETECT_SIDES = [180, 240, 300, 360, 420, 480, 540, 600, 660, 720]
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { cameraErrorText, openCamera } from '../camera.js'
+import { waitForOpencv } from '../opencv.js'
+import { locateTable, recognize } from '../detect/recognize.js'
 
 const props = defineProps({
   stream: { type: Object, default: null },
-  debug: { type: Boolean, default: false },
+  photo: { type: Object, default: null },
 })
 const emit = defineEmits(['back', 'result'])
 
@@ -82,21 +80,27 @@ const ready = ref(false)
 const errorText = ref('')
 const flashKey = ref(0)
 const frozen = ref(false)
-const phase = ref('live')
+const phase = ref(props.photo ? 'finding' : 'live')
 const detectedSides = ref(null)
-const shortSide = ref(LIVE_SHORT_SIDE)
-const fpsText = ref('')
-const simulate = false
-
 const EDGE_COLOR = '#fff'
 
-const canCapture = computed(() => shutterMode.value === 'ready')
+const buttonEnabled = computed(() => {
+  if (phase.value === 'review' || phase.value === 'failed') return true
+  return phase.value === 'live' && ready.value && !errorText.value
+})
 const shutterMode = computed(() => {
-  if (phase.value === 'working') return 'unavailable'
+  if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'searching'
+  if (phase.value === 'review') return 'confirm'
   if (phase.value === 'failed') return 'ready'
   if (!ready.value || errorText.value) return 'unavailable'
-  if (!detectedSides.value?.length) return 'searching'
   return 'ready'
+})
+const buttonLabel = computed(() => {
+  if (phase.value === 'working') return '正在识别'
+  if (phase.value === 'finding') return '正在检测台面'
+  if (phase.value === 'review') return '确认'
+  if (phase.value === 'failed') return props.photo ? '重试' : '重拍'
+  return '拍照'
 })
 
 let stream = null
@@ -105,39 +109,18 @@ let alive = true
 let overlayFrame = 0
 let overlayObserver = null
 let shownSides = null
-let frameCanvas = null
-let frameCtx = null
 let shotToken = 0
-const timeDetect = window.matchMedia('(hover: hover) and (pointer: fine)').matches
-let detectTimes = []
-let detectMark = 0
-let fpsCount = 0
-let fpsWindowStart = 0
-let stableSides = null
-let stableDeadline = 0
-let stableWidth = 0
-let stableHeight = 0
+let shotCanvas = null
+let tableSides = null
 let presence = 0
 let presenceFrom = 0
 let presenceTo = 0
 let presenceStarted = 0
 const pauseReasons = new Set()
-let idle = null
-let idleResolve = null
-const portraitMedia = window.matchMedia('(orientation: portrait)')
+const portraitMedia = window.matchMedia('(orientation: portrait), (pointer: fine)')
 
 const FOCUS_MS = 250
 const DIM_AMOUNT = 0.45
-const FPS_WINDOW_MS = 500
-const DETECT_INTERVAL_MS = 1000 / 30
-const STABLE_ALPHA = 0.42
-const STABLE_SNAP = 0.04
-const STABLE_HOLD_MS = 200
-
-watch(shortSide, () => {
-  resetFps()
-  clearStable()
-})
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
@@ -147,7 +130,10 @@ onMounted(() => {
   if (document.hidden) pauseReasons.add('hidden')
   if (!portraitMedia.matches) pauseReasons.add('orientation')
 
-  if (pauseReasons.size > 0) {
+  if (props.photo) {
+    ready.value = pauseReasons.size === 0
+    if (ready.value) preparePhoto()
+  } else if (pauseReasons.size > 0) {
     stopStream(props.stream)
   } else if (props.stream) {
     bindStream(props.stream, ++cameraToken)
@@ -155,12 +141,14 @@ onMounted(() => {
     startCamera()
   }
 
+  import('./ResultView.vue')
   const frame = overlayEl.value?.parentElement
-  overlayObserver = new ResizeObserver(() => paintSimulation(performance.now()))
+  overlayObserver = new ResizeObserver(() => {
+    projectTable()
+    paintOverlay(performance.now())
+  })
   if (frame) overlayObserver.observe(frame)
-  overlayFrame = requestAnimationFrame(tickSimulation)
-  if (simulate) runDetections()
-  else runTableDetections()
+  overlayFrame = requestAnimationFrame(tickOverlay)
 })
 
 onBeforeUnmount(() => {
@@ -169,7 +157,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', onPageHide)
   window.removeEventListener('pageshow', onPageShow)
   portraitMedia.removeEventListener('change', onPortraitChange)
-  idleResolve?.()
   cancelAnimationFrame(overlayFrame)
   overlayObserver?.disconnect()
   stopCamera()
@@ -241,271 +228,86 @@ function pause(reason) {
   const wasRunning = pauseReasons.size === 0
   pauseReasons.add(reason)
   if (!wasRunning) return
-  detectedSides.value = null
-  clearStable()
-  if (!frozen.value) errorText.value = ''
-  stopCamera()
+  if (phase.value === 'live') errorText.value = ''
+  if (props.photo) {
+    ready.value = false
+    return
+  }
+  if (phase.value === 'live') stopCamera()
 }
 
 function unpause(reason) {
   if (!pauseReasons.delete(reason) || pauseReasons.size > 0) return
-  idleResolve?.()
-  if (alive) startCamera()
-}
-
-function waitUntilRunning() {
-  if (pauseReasons.size === 0) return Promise.resolve()
-  if (!idle) {
-    idle = new Promise((resolve) => {
-      idleResolve = () => {
-        idle = null
-        idleResolve = null
-        resolve()
-      }
-    })
-  }
-  return idle
-}
-
-function tickSimulation(time) {
   if (!alive) return
-  paintSimulation(time)
-  overlayFrame = requestAnimationFrame(tickSimulation)
-}
-
-async function runTableDetections() {
-  try {
-    await waitForOpencv()
-  } catch (error) {
-    if (!alive) return
-    errorText.value = error instanceof Error ? error.message : 'OpenCV 加载失败'
+  if (props.photo) {
+    ready.value = true
+    if (phase.value === 'finding' && !tableSides) preparePhoto()
     return
   }
+  if (phase.value === 'live') startCamera()
+}
 
-  const cv = globalThis.cv
-  while (alive) {
-    await waitUntilRunning()
-    if (!alive) return
-    const video = videoEl.value
-    const overlay = overlayEl.value
-    if (!ready.value || !video?.videoWidth || !overlay || overlay.width < 2 || overlay.height < 2) {
-      await nextFrame()
-      continue
-    }
+function tickOverlay(time) {
+  if (!alive) return
+  paintOverlay(time)
+  overlayFrame = requestAnimationFrame(tickOverlay)
+}
 
-    if (frozen.value) {
-      await nextFrame()
-      continue
-    }
+function frameSource() {
+  const image = props.photo?.image
+  if (image?.naturalWidth) return { image, width: image.naturalWidth, height: image.naturalHeight }
+  const video = videoEl.value
+  return { image: video, width: video?.videoWidth || 0, height: video?.videoHeight || 0 }
+}
 
-    const viewWidth = overlay.width
-    const viewHeight = overlay.height
-    const crop = visibleCrop(video.videoWidth, video.videoHeight)
-    const side = props.debug ? shortSide.value : LIVE_SHORT_SIDE
-    const started = performance.now()
-    const frame = grabFrame(video, crop, side)
-    if (!frame || frame.width < 2 || frame.height < 2) {
-      await nextFrame()
-      continue
-    }
-
-    let src = null
-    try {
-      src = cv.imread(frame)
-      const detectStarted = timeDetect || props.debug ? performance.now() : 0
-      const sides = detectTable(cv, src, side)
-      if (detectStarted) noteDetect(performance.now() - detectStarted)
-      const current = overlayEl.value
-      if (!alive) return
-      if (!frozen.value && pauseReasons.size === 0 && current && current.width === viewWidth && current.height === viewHeight) {
-        const scaled = sides
-          ? scaleSides(sides, viewWidth / frame.width, viewHeight / frame.height)
-          : null
-        detectedSides.value = stabilizeSides(scaled, viewWidth, viewHeight, performance.now())
-      }
-    } catch {
-      if (!alive) return
-    } finally {
-      if (src && !src.isDeleted?.()) src.delete()
-    }
-
-    // 最快 30 次检测。检测本身超过这个间隔时只让出一帧，避免任务堆在主线程上。
-    const rest = DETECT_INTERVAL_MS - (performance.now() - started)
-    if (rest > 0) await sleep(rest)
-    else await nextFrame()
+function containedRect(imageWidth, imageHeight, viewWidth, viewHeight) {
+  const scale = Math.min(viewWidth / imageWidth, viewHeight / imageHeight)
+  const width = imageWidth * scale
+  const height = imageHeight * scale
+  return {
+    x: (viewWidth - width) / 2,
+    y: (viewHeight - height) / 2,
+    width,
+    height,
   }
 }
 
-function grabFrame(video, crop, shortSide) {
-  const cropShort = Math.min(crop.sw, crop.sh)
-  const factor = shortSide && cropShort > shortSide ? shortSide / cropShort : 1
-  const width = Math.max(2, Math.round(crop.sw * factor))
-  const height = Math.max(2, Math.round(crop.sh * factor))
-  if (!frameCanvas) {
-    frameCanvas = document.createElement('canvas')
-    frameCtx = frameCanvas.getContext('2d', { willReadFrequently: true })
+function projectTable() {
+  const overlay = overlayEl.value
+  if (!overlay || overlay.width < 2 || overlay.height < 2 || !tableSides || !shotCanvas) {
+    detectedSides.value = null
+    return
   }
-  if (!frameCtx) return null
-  if (frameCanvas.width !== width || frameCanvas.height !== height) {
-    frameCanvas.width = width
-    frameCanvas.height = height
+  let scaleX = overlay.width / shotCanvas.width
+  let scaleY = overlay.height / shotCanvas.height
+  let offsetX = 0
+  let offsetY = 0
+  if (props.photo) {
+    const rect = containedRect(shotCanvas.width, shotCanvas.height, overlay.width, overlay.height)
+    scaleX = rect.width / shotCanvas.width
+    scaleY = rect.height / shotCanvas.height
+    offsetX = rect.x
+    offsetY = rect.y
   }
-  frameCtx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, width, height)
-  return frameCanvas
-}
-
-function scaleSides(sides, scaleX, scaleY) {
-  return sides.map((side) => ({
-    start: [side.start[0] * scaleX, side.start[1] * scaleY],
-    end: [side.end[0] * scaleX, side.end[1] * scaleY],
+  detectedSides.value = tableSides.map((side) => ({
+    start: [side.start[0] * scaleX + offsetX, side.start[1] * scaleY + offsetY],
+    end: [side.end[0] * scaleX + offsetX, side.end[1] * scaleY + offsetY],
     kind: side.kind,
   }))
 }
 
-async function runDetections() {
-  while (alive && simulate) {
-    const canvas = overlayEl.value
-    if (!canvas || canvas.width < 2 || canvas.height < 2) {
-      await nextFrame()
-      continue
-    }
-    const width = canvas.width
-    const height = canvas.height
-    const result = await detectSimulatedTable(width, height)
-    if (!alive) return
-    const current = overlayEl.value
-    if (!current || current.width !== result.width || current.height !== result.height) continue
-    detectedSides.value = result.sides
-  }
-}
-
-function nextFrame() {
+function nextPaint() {
   return new Promise((resolve) => {
-    requestAnimationFrame(resolve)
+    requestAnimationFrame(() => {
+      requestAnimationFrame(resolve)
+    })
   })
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms)
-  })
-}
-
-function clearStable() {
-  stableSides = null
-  stableDeadline = 0
-  stableWidth = 0
-  stableHeight = 0
-}
-
-function stabilizeSides(sides, viewWidth, viewHeight, now) {
-  if (viewWidth < 2 || viewHeight < 2) return sides
-  if (stableWidth !== viewWidth || stableHeight !== viewHeight) {
-    stableSides = null
-    stableDeadline = 0
-  }
-  stableWidth = viewWidth
-  stableHeight = viewHeight
-  if (!sides) {
-    if (stableSides && now < stableDeadline) return stableSides
-    clearStable()
-    return null
-  }
-
-  stableDeadline = now + STABLE_HOLD_MS
-  const previous = stableSides?.map((side) => side.start)
-  if (!previous || previous.length !== sides.length) {
-    stableSides = sides
-    return sides
-  }
-
-  const aligned = alignQuad(previous, sides)
-  const mean = Math.sqrt(aligned.cost / sides.length)
-  const limit = Math.min(viewWidth, viewHeight) * STABLE_SNAP
-  const corners = mean > limit
-    ? aligned.corners
-    : previous.map((point, index) => [
-      point[0] + (aligned.corners[index][0] - point[0]) * STABLE_ALPHA,
-      point[1] + (aligned.corners[index][1] - point[1]) * STABLE_ALPHA,
-    ])
-  stableSides = corners.map((start, index) => ({
-    start,
-    end: corners[(index + 1) % corners.length],
-    kind: aligned.kinds[index],
-  }))
-  return stableSides
-}
-
-function alignQuad(previous, sides) {
-  const next = sides.map((side) => side.start)
-  const kinds = sides.map((side) => side.kind)
-  let best = null
-  let bestCost = Infinity
-  for (const reverse of [false, true]) {
-    const ring = reverse ? [...next].reverse() : next
-    const ringKinds = reverse ? [...kinds].reverse() : kinds
-    for (let shift = 0; shift < ring.length; shift++) {
-      let cost = 0
-      const corners = []
-      const orderedKinds = []
-      for (let index = 0; index < ring.length; index++) {
-        const point = ring[(index + shift) % ring.length]
-        corners.push(point)
-        orderedKinds.push(ringKinds[(index + shift) % ring.length])
-        const dx = point[0] - previous[index][0]
-        const dy = point[1] - previous[index][1]
-        cost += dx * dx + dy * dy
-      }
-      if (cost < bestCost) {
-        bestCost = cost
-        best = { corners, kinds: orderedKinds, cost }
-      }
-    }
-  }
-  return best
-}
-
-function sideLabel(side) {
-  return `${side}×${Math.round(side * 4 / 3)}`
-}
-
-function resetFps() {
-  fpsCount = 0
-  fpsWindowStart = 0
-  fpsText.value = ''
-}
-
-function noteDetect(elapsed) {
-  const now = performance.now()
-  if (props.debug) {
-    fpsCount += 1
-    if (!fpsWindowStart) fpsWindowStart = now
-    const span = now - fpsWindowStart
-    if (span >= FPS_WINDOW_MS) {
-      fpsText.value = `${(fpsCount * 1000 / span).toFixed(1)} fps`
-      fpsCount = 0
-      fpsWindowStart = now
-    }
-  }
-  if (!timeDetect) return
-  detectTimes.push(elapsed)
-  if (!detectMark) detectMark = now
-  if (now - detectMark < 2000 || detectTimes.length === 0) return
-  const average = detectTimes.reduce((sum, value) => sum + value, 0) / detectTimes.length
-  console.info(`台面检测 ${average.toFixed(1)} ms`)
-  detectTimes = []
-  detectMark = now
-}
-
-function paintSimulation(time) {
+function paintOverlay(time) {
   const canvas = overlayEl.value
   if (!canvas) return
-  if (syncOverlaySize(canvas)) detectedSides.value = null
-  if (frozen.value) {
-    canvas.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height)
-    setDim(0)
-    return
-  }
+  if (syncOverlaySize(canvas)) projectTable()
   drawSides(canvas, detectedSides.value, time)
 }
 
@@ -526,14 +328,24 @@ function drawSides(canvas, sides, time) {
   if (!ctx) return
   if (sides?.length) shownSides = sides
   seekPresence(sides?.length ? 1 : 0, time)
-  setDim(presence)
+  setDim(0)
   ctx.clearRect(0, 0, canvas.width, canvas.height)
   if (!shownSides?.length || presence <= 0.001) {
     if (!sides?.length) shownSides = null
     return
   }
+  const corners = quadCorners(shownSides)
   const shortSide = Math.min(canvas.width, canvas.height)
   ctx.save()
+  ctx.fillStyle = `rgba(0, 0, 0, ${presence * DIM_AMOUNT})`
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  if (corners) {
+    ctx.globalCompositeOperation = 'destination-out'
+    ctx.fillStyle = '#000'
+    traceQuad(ctx, corners)
+    ctx.fill()
+  }
+  ctx.globalCompositeOperation = 'source-over'
   ctx.globalAlpha = presence
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
@@ -545,7 +357,6 @@ function drawSides(canvas, sides, time) {
     ctx.lineTo(side.end[0], side.end[1])
     ctx.stroke()
   }
-  const corners = quadCorners(shownSides)
   if (corners) drawCornerMarks(ctx, corners, shortSide, 1 - presence)
   ctx.restore()
 }
@@ -573,6 +384,15 @@ function setDim(amount) {
 
 function easeOutCubic(amount) {
   return 1 - (1 - amount) ** 3
+}
+
+function traceQuad(ctx, corners) {
+  ctx.beginPath()
+  corners.forEach((point, index) => {
+    if (index === 0) ctx.moveTo(point[0], point[1])
+    else ctx.lineTo(point[0], point[1])
+  })
+  ctx.closePath()
 }
 
 function quadCorners(sides) {
@@ -625,47 +445,130 @@ function unit(from, to) {
 
 function onShutter() {
   if (phase.value === 'failed') {
-    retake()
+    if (props.photo) preparePhoto()
+    else retake()
+    return
+  }
+  if (phase.value === 'review') {
+    confirmTable()
     return
   }
   capture()
 }
 
-async function capture() {
-  const video = videoEl.value
-  if (!canCapture.value || phase.value !== 'live' || !video?.videoWidth || !video.videoHeight) return
+async function preparePhoto() {
+  const source = frameSource()
+  if (!props.photo || source.width < 2 || source.height < 2 || !source.image) return
+  const canvas = document.createElement('canvas')
+  canvas.width = source.width
+  canvas.height = source.height
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return
+  ctx.drawImage(source.image, 0, 0)
+  const token = ++shotToken
+  shotCanvas = canvas
+  tableSides = null
+  detectedSides.value = null
+  frozen.value = true
+  phase.value = 'finding'
+  errorText.value = ''
+  await nextTick()
+  showStill(canvas)
+  await findTable(token)
+}
 
-  const crop = visibleCrop(video.videoWidth, video.videoHeight)
+async function capture() {
+  const source = frameSource()
+  if (phase.value !== 'live' || !ready.value || source.width < 2 || source.height < 2 || !source.image) return
+
+  const crop = visibleCrop(source.width, source.height)
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(crop.sw))
   canvas.height = Math.max(1, Math.round(crop.sh))
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx || canvas.width < 2 || canvas.height < 2) return
-  ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height)
+  ctx.drawImage(source.image, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height)
   const token = ++shotToken
-  frozen.value = true
-  phase.value = 'working'
-  errorText.value = '正在识别'
+  shotCanvas = canvas
+  tableSides = null
   detectedSides.value = null
+  frozen.value = true
+  phase.value = 'finding'
+  errorText.value = ''
   showStill(canvas)
   flashKey.value += 1
-  await nextFrame()
+  await findTable(token)
+}
+
+async function findTable(token) {
+  await nextPaint()
+  if (!alive || token !== shotToken || !shotCanvas) return
+  try {
+    await waitForOpencv()
+    if (!alive || token !== shotToken) return
+    await waitForOverlay()
+    if (!alive || token !== shotToken) return
+    const sides = locateTable(shotCanvas)
+    if (!alive || token !== shotToken) return
+    if (!sides) {
+      phase.value = 'failed'
+      errorText.value = '没有找到台面'
+      return
+    }
+    tableSides = sides
+    projectTable()
+    phase.value = 'review'
+  } catch (error) {
+    if (!alive || token !== shotToken) return
+    console.error(error)
+    phase.value = 'failed'
+    errorText.value = error instanceof Error ? error.message : '台面检测失败'
+  }
+}
+
+async function confirmTable() {
+  if (phase.value !== 'review' || !shotCanvas || !tableSides) return
+  const token = shotToken
+  phase.value = 'working'
+  errorText.value = ''
+  await nextPaint()
   if (!alive || token !== shotToken) return
   try {
-    const result = await recognize(canvas)
+    const result = await recognize(shotCanvas, undefined, tableSides)
     if (!alive || token !== shotToken) return
     if (!result.ok) {
       phase.value = 'failed'
       errorText.value = result.message
       return
     }
-    emit('result', { canvas, result })
+    emit('result', { canvas: shotCanvas, result, frame: frameQuad() })
   } catch (error) {
     if (!alive || token !== shotToken) return
     console.error(error)
     phase.value = 'failed'
     errorText.value = '识别失败'
   }
+}
+
+async function waitForOverlay() {
+  for (let step = 0; step < 30; step++) {
+    const overlay = overlayEl.value
+    if (overlay && overlay.clientWidth > 1 && overlay.clientHeight > 1) {
+      syncOverlaySize(overlay)
+      return
+    }
+    await nextPaint()
+  }
+}
+
+function frameQuad() {
+  const overlay = overlayEl.value
+  if (!overlay || !shownSides?.length) return null
+  const scale = overlay.clientWidth > 0 ? overlay.width / overlay.clientWidth : 1
+  return shownSides.map((side) => ({
+    start: [side.start[0] / scale, side.start[1] / scale],
+    end: [side.end[0] / scale, side.end[1] / scale],
+  }))
 }
 
 function showStill(source) {
@@ -678,10 +581,13 @@ function showStill(source) {
 
 function retake() {
   shotToken += 1
+  shotCanvas = null
+  tableSides = null
   frozen.value = false
   phase.value = 'live'
   errorText.value = ''
   detectedSides.value = null
+  shownSides = null
 }
 
 function visibleCrop(videoWidth, videoHeight) {
@@ -742,46 +648,6 @@ function stopStream(target) {
   padding: 0 0.5rem;
 }
 
-.debug {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  min-width: 0;
-  margin-left: auto;
-}
-
-.resolution {
-  display: flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-width: 0;
-  color: var(--white);
-  font-size: 0.85rem;
-}
-
-.resolution-name {
-  flex: none;
-}
-
-.resolution select {
-  min-height: 2rem;
-  max-width: 7.5rem;
-  border: 0;
-  padding: 0 0.2rem;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-}
-
-.fps {
-  flex: none;
-  min-width: 4.6rem;
-  color: var(--main);
-  font-size: 0.85rem;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
 .back {
   width: 2.75rem;
   height: 2.75rem;
@@ -833,6 +699,10 @@ function stopStream(target) {
 .preview {
   object-fit: cover;
   background: var(--black);
+}
+
+.preview.contain {
+  object-fit: contain;
 }
 
 .still {
@@ -903,7 +773,8 @@ function stopStream(target) {
   -webkit-tap-highlight-color: transparent;
 }
 
-.shutter[data-mode='ready'] {
+.shutter[data-mode='ready'],
+.shutter[data-mode='confirm'] {
   cursor: pointer;
 }
 
@@ -918,7 +789,6 @@ function stopStream(target) {
   fill: none;
   stroke: var(--main);
   stroke-width: 4;
-
   transition: stroke 180ms ease-in-out;
 }
 
@@ -926,7 +796,8 @@ function stopStream(target) {
   stroke: var(--white-disabled);
 }
 
-.shutter[data-mode='searching'] .shutter-ring {
+.shutter[data-mode='searching'] .shutter-ring,
+.shutter[data-mode='working'] .shutter-ring {
   animation: shutter-search 0.9s linear infinite;
 }
 
@@ -936,19 +807,59 @@ function stopStream(target) {
   stroke-dasharray: 220 82;
 }
 
+.shutter[data-mode='working'] .shutter-ring circle {
+  stroke: var(--main);
+  stroke-linecap: round;
+  stroke-dasharray: 70 232;
+}
+
+.shutter[data-mode='working'] .shutter-core {
+  width: 28%;
+  height: 28%;
+  background: var(--main);
+}
+
+.shutter[data-mode='working']:disabled,
+.shutter[data-mode='searching']:disabled {
+  opacity: 1;
+}
+
 .shutter-core {
   position: relative;
   width: 82%;
   height: 82%;
   border-radius: 50%;
   background: var(--white);
-
-  transition: background-color 180ms ease-in-out;
+  transition: background-color 180ms ease-in-out, width 180ms ease-in-out, height 180ms ease-in-out;
 }
 
 .shutter[data-mode='unavailable'] .shutter-core,
 .shutter[data-mode='searching'] .shutter-core {
   background: var(--white-disabled);
+}
+
+.shutter[data-mode='confirm'] .shutter-core {
+  background: var(--main);
+}
+
+.shutter-check {
+  position: absolute;
+  width: 42%;
+  height: 42%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.shutter[data-mode='confirm'] .shutter-check {
+  opacity: 1;
+}
+
+.shutter-check path {
+  fill: none;
+  stroke: var(--black);
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .shutter-core.is-pressed {

@@ -1,7 +1,13 @@
 <template>
-  <HomeView v-if="page === 'home'" v-model:debug="debug" @start="openCapture" />
-  <CaptureView v-else-if="page === 'capture'" :stream="captureStream" :debug="debug" @back="closeCapture" @result="openResult" />
-  <ResultView v-else :shot="shot" @back="backToCapture" />
+  <HomeView v-if="page === 'home'" @start="openCapture" @photo="openPhoto" />
+  <CaptureView
+    v-if="page === 'capture' || holdingCapture"
+    :stream="captureStream"
+    :photo="photo"
+    @back="closeCapture"
+    @result="openResult"
+  />
+  <ResultView v-if="page === 'result'" class="result-layer" :shot="shot" @back="backToCapture" @ready="releaseCapture" />
   <div class="landscape">请竖屏使用</div>
 </template>
 
@@ -13,28 +19,51 @@ import CaptureView from './CaptureView.vue'
 const ResultView = defineAsyncComponent(() => import('./ResultView.vue'))
 
 const page = ref('home')
-const debug = ref(false)
 const captureStream = shallowRef(null)
+const photo = shallowRef(null)
 const shot = shallowRef(null)
+const holdingCapture = ref(false)
+
+function releasePhoto() {
+  const url = photo.value?.url
+  if (url) URL.revokeObjectURL(url)
+  photo.value = null
+}
 
 function openCapture(stream) {
+  releasePhoto()
   captureStream.value = stream
+  page.value = 'capture'
+}
+
+function openPhoto(next) {
+  releasePhoto()
+  captureStream.value = null
+  photo.value = next
   page.value = 'capture'
 }
 
 function closeCapture() {
   page.value = 'home'
+  holdingCapture.value = false
   captureStream.value = null
+  releasePhoto()
 }
 
 function openResult(payload) {
   shot.value = payload
-  captureStream.value = null
+  holdingCapture.value = true
   page.value = 'result'
+}
+
+function releaseCapture() {
+  holdingCapture.value = false
+  captureStream.value = null
 }
 
 function backToCapture() {
   shot.value = null
+  holdingCapture.value = false
   page.value = 'capture'
 }
 </script>
@@ -65,11 +94,17 @@ body {
   overflow: hidden;
 }
 
+.result-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+}
+
 .landscape {
   display: none;
 }
 
-@media (orientation: landscape) {
+@media (orientation: landscape) and (pointer: coarse) {
   .landscape {
     position: fixed;
     inset: 0;
