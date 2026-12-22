@@ -40,6 +40,7 @@
         <button
           type="button"
           class="shutter"
+          :class="{ snap: snapButton }"
           :data-mode="shutterMode"
           :aria-label="buttonLabel"
           :disabled="!buttonEnabled"
@@ -50,6 +51,10 @@
           <svg class="shutter-check" viewBox="0 0 30 30" aria-hidden="true">
             <path d="M8 15h14M16 9l6 6-6 6" />
           </svg>
+          <svg class="shutter-retry" viewBox="0 0 30 30" aria-hidden="true">
+            <path d="M22.2 15a7.2 7.2 0 1 1-2.2-5.2" />
+            <path d="M22.2 6.6v5.4h-5.4" />
+          </svg>
         </button>
       </footer>
     </div>
@@ -57,17 +62,18 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { cameraErrorText, openCamera } from '../camera.js'
 import { waitForOpencv } from '../opencv.js'
 import { locateTable, recognize } from '../detect/recognize.js'
+import { isBallDetecting, resolveBackAction } from '../capture-nav.js'
 
 const props = defineProps({
   stream: { type: Object, default: null },
   photo: { type: Object, default: null },
   handoff: { type: Boolean, default: false },
 })
-const emit = defineEmits(['back', 'result'])
+const emit = defineEmits(['back', 'result', 'cancel'])
 
 const TARGET_RATIO = 3 / 4
 
@@ -78,6 +84,7 @@ const overlayEl = ref(null)
 const shutterCoreEl = ref(null)
 const ready = ref(false)
 const buttonSettled = ref(false)
+const snapButton = ref(false)
 const errorText = ref('')
 const flashKey = ref(0)
 const frozen = ref(false)
@@ -93,7 +100,7 @@ const shutterMode = computed(() => {
   if (phase.value === 'finishing' || phase.value === 'collapsing') return phase.value
   if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'searching'
   if (phase.value === 'review') return 'confirm'
-  if (phase.value === 'failed') return 'ready'
+  if (phase.value === 'failed') return props.photo ? 'retry' : 'ready'
   if (!ready.value || errorText.value) return 'unavailable'
   return 'ready'
 })
@@ -112,6 +119,7 @@ let overlayFrame = 0
 let overlayObserver = null
 let shownSides = null
 let shotToken = 0
+let motionToken = 0
 let shotCanvas = null
 let tableSides = null
 let presence = 0
@@ -128,6 +136,10 @@ const START_MS = 450
 const EXPAND_MS = 150
 const COLLAPSE_MS = 450
 let noticeTimer = 0
+
+watch(() => props.handoff, (handoff, wasHandoff) => {
+  if (wasHandoff && !handoff && isBallDetecting(phase.value)) cancelDetect(false)
+})
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
@@ -453,11 +465,35 @@ function unit(from, to) {
 }
 
 function onBack() {
-  if (phase.value === 'live' || props.photo) {
+  const action = resolveBackAction({
+    phase: phase.value,
+    photo: !!props.photo,
+    handoff: props.handoff,
+  })
+  if (action.type === 'cancel-detect') {
+    cancelDetect(action.closeResult)
+    return
+  }
+  if (action.type === 'leave') {
     emit('back')
     return
   }
   retake()
+}
+
+function cancelDetect(closeResult = true) {
+  shotToken += 1
+  motionToken += 1
+  snapButton.value = true
+  resetCoreMotion()
+  clearCoreStyle()
+  phase.value = 'review'
+  buttonSettled.value = false
+  errorText.value = ''
+  if (closeResult && props.handoff) emit('cancel')
+  nextTick(() => {
+    snapButton.value = false
+  })
 }
 
 function onShutter() {
@@ -560,7 +596,7 @@ async function confirmTable() {
     const result = await recognize(shotCanvas, undefined, tableSides)
     if (!alive || token !== shotToken) return
     if (!result.ok) {
-      failShot(token, result.message)
+      failBallDetect(token, result.message)
       return
     }
     buttonSettled.value = false
@@ -596,7 +632,7 @@ async function confirmTable() {
   } catch (error) {
     if (!alive || token !== shotToken) return
     console.error(error)
-    failShot(token, '识别失败')
+    failBallDetect(token, '识别失败')
   }
 }
 
@@ -609,16 +645,19 @@ function playCoreMotion(frames, duration, easing = 'ease-in-out') {
     easing,
     fill: 'forwards',
   })
+  const token = motionToken
   return Promise.all([
     animation.finished.catch(() => {}),
     new Promise((resolve) => {
       window.setTimeout(resolve, duration)
     }),
-  ])
+  ]).then(() => {
+    if (token !== motionToken) return
+  })
 }
 
 function resetCoreMotion() {
-  shutterCoreEl.value?.getAnimations().forEach((animation) => animation.cancel())
+  shutterCoreEl.value?.getAnimations?.().forEach((animation) => animation.cancel())
 }
 
 function clearCoreStyle() {
@@ -636,9 +675,14 @@ function tweenCore({ fromSize, toSize, fromColor, toColor, duration, ease }) {
   core.style.height = `${fromSize}%`
   core.style.backgroundColor = mixColor(fromColor, toColor, 0)
   resetCoreMotion()
+  const token = motionToken
   return new Promise((resolve) => {
     const started = performance.now()
     const step = (now) => {
+      if (token !== motionToken) {
+        resolve()
+        return
+      }
       const amount = Math.min(1, (now - started) / duration)
       const eased = ease(amount)
       const size = fromSize + (toSize - fromSize) * eased
@@ -676,6 +720,19 @@ function failShot(token, message) {
     if (!alive || token !== shotToken) return
     errorText.value = ''
     if (!props.photo) retake()
+  }, NOTICE_MS)
+}
+
+function failBallDetect(token, message) {
+  resetCoreMotion()
+  clearCoreStyle()
+  phase.value = 'review'
+  errorText.value = message
+  clearNoticeTimer()
+  noticeTimer = window.setTimeout(() => {
+    noticeTimer = 0
+    if (!alive || token !== shotToken) return
+    errorText.value = ''
   }, NOTICE_MS)
 }
 
@@ -925,8 +982,18 @@ function stopStream(target) {
 }
 
 .shutter[data-mode='ready'],
-.shutter[data-mode='confirm'] {
+.shutter[data-mode='confirm'],
+.shutter[data-mode='retry'] {
   cursor: pointer;
+}
+
+.shutter.snap,
+.shutter.snap .shutter-ring,
+.shutter.snap .shutter-core,
+.shutter.snap .shutter-check,
+.shutter.snap .shutter-retry {
+  transition: none !important;
+  animation: none !important;
 }
 
 .shutter-ring {
@@ -1003,11 +1070,13 @@ function stopStream(target) {
   background: var(--white-disabled);
 }
 
-.shutter[data-mode='confirm'] .shutter-core {
+.shutter[data-mode='confirm'] .shutter-core,
+.shutter[data-mode='retry'] .shutter-core {
   background: var(--white);
 }
 
-.shutter-check {
+.shutter-check,
+.shutter-retry {
   position: absolute;
   width: 42%;
   height: 42%;
@@ -1015,17 +1084,22 @@ function stopStream(target) {
   pointer-events: none;
 }
 
-.shutter[data-mode='confirm'] .shutter-check {
+.shutter[data-mode='confirm'] .shutter-check,
+.shutter[data-mode='retry'] .shutter-retry {
   opacity: 1;
 }
 
 .shutter[data-mode='working'] .shutter-check,
 .shutter[data-mode='finishing'] .shutter-check,
-.shutter[data-mode='collapsing'] .shutter-check {
+.shutter[data-mode='collapsing'] .shutter-check,
+.shutter[data-mode='working'] .shutter-retry,
+.shutter[data-mode='finishing'] .shutter-retry,
+.shutter[data-mode='collapsing'] .shutter-retry {
   opacity: 0;
 }
 
-.shutter-check path {
+.shutter-check path,
+.shutter-retry path {
   fill: none;
   stroke: var(--black);
   stroke-width: 2.6;
