@@ -1,0 +1,63 @@
+# 测试说明
+
+运行：
+
+```bash
+npm test
+```
+
+`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查结果页返回。识别接口是模拟的，不跑真实模型。拍照流程依赖摄像头画面，目前先不测。
+
+## `capture-nav.test.js`
+
+输入是当前阶段、是否相册图、结果页是否已经交接。输出是返回键动作：`leave` 离开当前页，`retake` 回到取景，`cancel-detect` 取消球检测并停在确认页。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| leaves the live camera for the home page | 拍照取景 | 实时取景，未拍照 | 按返回 | 离开拍照页，回到首页 |
+| returns a camera review or table search to the live camera | 拍照确认 | 已拍到照片，正在看检测框 | 按返回 | 回到取景，方便重拍 |
+| returns a camera review or table search to the live camera | 拍照检测台面 | 已拍到照片，正在找台面 | 按返回 | 回到取景 |
+| returns a camera review or table search to the live camera | 拍照失败提示 | 已拍到照片，台面或球检测失败 | 按返回 | 回到取景 |
+| leaves an album review or table search for the home page | 相册确认 | 已选图，正在看检测框 | 按返回 | 离开拍照页，回到首页 |
+| leaves an album review or table search for the home page | 相册检测台面 | 已选图，正在找台面 | 按返回 | 离开拍照页，回到首页 |
+| leaves an album review or table search for the home page | 相册未找到台面 | 已选图，台面检测失败 | 按返回 | 离开拍照页，回到首页 |
+| cancels ball detection back to the confirm page for camera and album | 拍照确认 | 球检测进行中、完成动画中或收缩动画中 | 按返回 | 取消检测，停在确认页，不关结果页 |
+| cancels ball detection back to the confirm page for camera and album | 相册确认 | 球检测进行中、完成动画中或收缩动画中 | 按返回 | 取消检测，停在确认页，不关结果页 |
+| closes the result page when ball detection is interrupted after the handoff | 结果页交接 | 相册图，球检测进行中、完成动画中或收缩动画中，结果页已经开始交接 | 按返回 | 取消检测，关掉结果页，回到确认页 |
+
+## `CaptureView.test.js`
+
+当前用例都从相册选图进入。下面按实际界面顺序排列：检测台面、未找到台面、确认、球检测、结果页交接。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，晚到的台面结果不再改页面 |
+| shows a retry button when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 显示“没有找到台面”，按钮变成重试，不进入确认页 |
+| shows the table detection error when locating an album table throws | 相册检测台面 | 台面检测抛出异常 | 台面检测失败 | 显示“台面检测失败”，按钮变成重试 |
+| keeps the album photo after a missing-table notice disappears | 相册未找到台面 | 失败文案正在显示 | 等待提示自动消失 | 文案消失，仍停在这张相册图，按钮保持重试 |
+| detects the table again after an album missing-table retry | 相册未找到台面 | 按钮是重试 | 点重试 | 重新检测台面；找到后进入确认页 |
+| returns an album missing-table page to the home page | 相册未找到台面 | 失败提示或重试按钮已显示 | 点返回 | 发出回到首页的事件 |
+| shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头 |
+| returns an album confirm page to the home page | 相册确认 | 检测框已显示，按钮是确认 | 点返回 | 发出回到首页的事件 |
+| cancels ball detection during the start animation and stays on confirm | 相册确认 | 已点确认，开始检测动画还没结束，识别尚未返回 | 点返回 | 按钮回到确认，不回首页，也不进入结果页 |
+| cancels ball detection after recognition has started and stays on confirm | 相册确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，不回首页，也不进入结果页 |
+| ignores a late recognition result after detection was cancelled | 相册确认 | 球检测已开始，随后被返回打断 | 晚到的识别成功结果 | 仍停在确认页，不发出进入结果页的事件 |
+| ignores a late recognition error after detection was cancelled | 相册确认 | 球检测已开始，随后被返回打断 | 晚到的识别异常 | 仍停在确认页，不显示失败文案，也不进入结果页 |
+| returns to confirm when ball detection throws | 相册确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，回到确认，不进入结果页 |
+| shows the recognition message when ball detection returns a failure | 相册确认 | 已点确认，球检测返回失败结果 | 识别返回“没有找到台面” | 显示这条失败文案，回到确认，不进入结果页 |
+| keeps the album photo after a ball detection failure notice disappears | 相册确认 | 球检测已失败，失败文案正在显示 | 等待提示自动消失 | 文案消失，仍停在这张相册图，按钮保持确认 |
+| runs ball detection again after an album ball detection failure | 相册确认 | 球检测失败后，按钮是确认 | 再点确认 | 再次运行球检测，不重新检测台面 |
+| opens the result page after album ball detection finds balls | 相册确认 | 已点确认，球检测找到球 | 识别成功 | 发出进入结果页的事件 |
+| opens an empty result page when album ball detection finds no balls | 相册确认 | 已点确认，球检测没有找到球 | 识别成功且球数为 0 | 仍然发出进入结果页的事件 |
+| cancels the finish animation and stays on confirm | 相册确认 | 球检测已成功，完成动画进行中 | 点返回 | 停在确认页，不回首页 |
+| cancels the collapse animation and stays on confirm | 相册确认 | 球检测已成功，收缩动画进行中 | 点返回 | 停在确认页，不回首页 |
+| closes the result handoff when finishing is interrupted | 结果页交接 | 结果页已打开，完成动画尚未结束 | 点返回 | 发出关闭结果页的事件，并回到确认 |
+| returns from the result handoff to the confirm page | 结果页交接 | 球检测和按钮动画都已结束 | 结果页交还拍照页 | 仍停在确认页，按钮是确认 |
+
+## `App.test.js`
+
+从首页选图进入相册流程。结果页用一个只带返回按钮的替身，不创建三维场景。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| returns from the result page to the album confirm page | 结果页 | 相册识别成功，结果页已打开 | 点返回 | 关掉结果页，回到确认页，按钮是确认 |
