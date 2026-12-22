@@ -19,6 +19,9 @@ async function ensureOrtWasm() {
 }
 
 export default defineConfig({
+  test: {
+    environment: 'jsdom',
+  },
   base: process.env.VITE_BASE || '/',
   optimizeDeps: {
     exclude: ['onnxruntime-web'],

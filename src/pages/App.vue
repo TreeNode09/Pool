@@ -8,6 +8,7 @@
     :handoff="page === 'result'"
     @back="closeCapture"
     @result="openResult"
+    @cancel="cancelResult"
   />
   <ResultView v-if="page === 'result'" class="result-layer" :shot="shot" @back="backToCapture" />
   <div class="landscape">请竖屏使用</div>
@@ -57,6 +58,11 @@ function openResult(payload) {
 }
 
 function backToCapture() {
+  shot.value = null
+  page.value = 'capture'
+}
+
+function cancelResult() {
   shot.value = null
   page.value = 'capture'
 }
