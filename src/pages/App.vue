@@ -1,13 +1,15 @@
 <template>
   <HomeView v-if="page === 'home'" @start="openCapture" @photo="openPhoto" />
   <CaptureView
-    v-if="page === 'capture' || holdingCapture"
+    v-if="page === 'capture' || page === 'result'"
+    :class="{ 'capture-front': page === 'result' }"
     :stream="captureStream"
     :photo="photo"
+    :handoff="page === 'result'"
     @back="closeCapture"
     @result="openResult"
   />
-  <ResultView v-if="page === 'result'" class="result-layer" :shot="shot" @back="backToCapture" @ready="releaseCapture" />
+  <ResultView v-if="page === 'result'" class="result-layer" :shot="shot" @back="backToCapture" />
   <div class="landscape">请竖屏使用</div>
 </template>
 
@@ -22,7 +24,6 @@ const page = ref('home')
 const captureStream = shallowRef(null)
 const photo = shallowRef(null)
 const shot = shallowRef(null)
-const holdingCapture = ref(false)
 
 function releasePhoto() {
   const url = photo.value?.url
@@ -45,25 +46,18 @@ function openPhoto(next) {
 
 function closeCapture() {
   page.value = 'home'
-  holdingCapture.value = false
   captureStream.value = null
+  shot.value = null
   releasePhoto()
 }
 
 function openResult(payload) {
   shot.value = payload
-  holdingCapture.value = true
   page.value = 'result'
-}
-
-function releaseCapture() {
-  holdingCapture.value = false
-  captureStream.value = null
 }
 
 function backToCapture() {
   shot.value = null
-  holdingCapture.value = false
   page.value = 'capture'
 }
 </script>
@@ -98,6 +92,13 @@ body {
   position: fixed;
   inset: 0;
   z-index: 1;
+}
+
+.capture-front {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
 }
 
 .landscape {

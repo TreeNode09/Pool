@@ -42,7 +42,7 @@ const photoEl = ref(null)
 const scanEl = ref(null)
 const errorText = ref('')
 
-const HOLD_MS = 280
+const HOLD_MS = 80
 const SCAN_MS = 1100
 const MOVE_MS = 1100
 const DIM_AMOUNT = 0.45

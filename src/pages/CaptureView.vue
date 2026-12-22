@@ -1,8 +1,8 @@
 <template>
-  <div class="shell">
+  <div class="shell" :class="{ handoff: handoff, settled: buttonSettled }">
     <div class="panel">
       <header class="top">
-        <button type="button" class="back" aria-label="返回" @click="emit('back')">
+        <button type="button" class="back" aria-label="返回" @click="onBack">
           <svg viewBox="0 0 30 30" aria-hidden="true">
             <path d="M6 6l18 18M24 6L6 24" />
           </svg>
@@ -45,12 +45,10 @@
           :disabled="!buttonEnabled"
           @click="onShutter"
         >
-          <svg class="shutter-ring" viewBox="0 0 100 100" aria-hidden="true">
-            <circle cx="50" cy="50" r="48" />
-          </svg>
-          <span :key="flashKey" class="shutter-core" :class="{ 'is-pressed': flashKey }"></span>
+          <div class="shutter-ring" aria-hidden="true"></div>
+          <span ref="shutterCoreEl" :key="flashKey" class="shutter-core" :class="{ 'is-pressed': flashKey }"></span>
           <svg class="shutter-check" viewBox="0 0 30 30" aria-hidden="true">
-            <path d="M7 15.5l5.2 5.2L23 9.5" />
+            <path d="M8 15h14M16 9l6 6-6 6" />
           </svg>
         </button>
       </footer>
@@ -67,6 +65,7 @@ import { locateTable, recognize } from '../detect/recognize.js'
 const props = defineProps({
   stream: { type: Object, default: null },
   photo: { type: Object, default: null },
+  handoff: { type: Boolean, default: false },
 })
 const emit = defineEmits(['back', 'result'])
 
@@ -76,7 +75,9 @@ const videoEl = ref(null)
 const stillEl = ref(null)
 const dimEl = ref(null)
 const overlayEl = ref(null)
+const shutterCoreEl = ref(null)
 const ready = ref(false)
+const buttonSettled = ref(false)
 const errorText = ref('')
 const flashKey = ref(0)
 const frozen = ref(false)
@@ -89,6 +90,7 @@ const buttonEnabled = computed(() => {
   return phase.value === 'live' && ready.value && !errorText.value
 })
 const shutterMode = computed(() => {
+  if (phase.value === 'finishing' || phase.value === 'collapsing') return phase.value
   if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'searching'
   if (phase.value === 'review') return 'confirm'
   if (phase.value === 'failed') return 'ready'
@@ -96,7 +98,7 @@ const shutterMode = computed(() => {
   return 'ready'
 })
 const buttonLabel = computed(() => {
-  if (phase.value === 'working') return '正在识别'
+  if (phase.value === 'working' || phase.value === 'finishing' || phase.value === 'collapsing') return '正在识别'
   if (phase.value === 'finding') return '正在检测台面'
   if (phase.value === 'review') return '确认'
   if (phase.value === 'failed') return props.photo ? '重试' : '重拍'
@@ -121,6 +123,11 @@ const portraitMedia = window.matchMedia('(orientation: portrait), (pointer: fine
 
 const FOCUS_MS = 250
 const DIM_AMOUNT = 0.45
+const NOTICE_MS = 600
+const START_MS = 450
+const EXPAND_MS = 150
+const COLLAPSE_MS = 450
+let noticeTimer = 0
 
 onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
@@ -159,6 +166,8 @@ onBeforeUnmount(() => {
   portraitMedia.removeEventListener('change', onPortraitChange)
   cancelAnimationFrame(overlayFrame)
   overlayObserver?.disconnect()
+  clearNoticeTimer()
+  resetCoreMotion()
   stopCamera()
 })
 
@@ -443,6 +452,14 @@ function unit(from, to) {
   return { x: x / length, y: y / length }
 }
 
+function onBack() {
+  if (phase.value === 'live' || props.photo) {
+    emit('back')
+    return
+  }
+  retake()
+}
+
 function onShutter() {
   if (phase.value === 'failed') {
     if (props.photo) preparePhoto()
@@ -472,6 +489,7 @@ async function preparePhoto() {
   frozen.value = true
   phase.value = 'finding'
   errorText.value = ''
+  clearNoticeTimer()
   await nextTick()
   showStill(canvas)
   await findTable(token)
@@ -495,6 +513,7 @@ async function capture() {
   frozen.value = true
   phase.value = 'finding'
   errorText.value = ''
+  clearNoticeTimer()
   showStill(canvas)
   flashKey.value += 1
   await findTable(token)
@@ -511,8 +530,7 @@ async function findTable(token) {
     const sides = locateTable(shotCanvas)
     if (!alive || token !== shotToken) return
     if (!sides) {
-      phase.value = 'failed'
-      errorText.value = '没有找到台面'
+      failShot(token, '没有找到台面')
       return
     }
     tableSides = sides
@@ -521,8 +539,7 @@ async function findTable(token) {
   } catch (error) {
     if (!alive || token !== shotToken) return
     console.error(error)
-    phase.value = 'failed'
-    errorText.value = error instanceof Error ? error.message : '台面检测失败'
+    failShot(token, error instanceof Error ? error.message : '台面检测失败')
   }
 }
 
@@ -530,24 +547,142 @@ async function confirmTable() {
   if (phase.value !== 'review' || !shotCanvas || !tableSides) return
   const token = shotToken
   phase.value = 'working'
+  buttonSettled.value = false
   errorText.value = ''
-  await nextPaint()
+  await nextTick()
+  if (!alive || token !== shotToken) return
+  await playCoreMotion([
+    { width: '82%', height: '82%', backgroundColor: '#ffffff' },
+    { width: '28%', height: '28%', backgroundColor: '#ffffff' },
+  ], START_MS)
   if (!alive || token !== shotToken) return
   try {
     const result = await recognize(shotCanvas, undefined, tableSides)
     if (!alive || token !== shotToken) return
     if (!result.ok) {
-      phase.value = 'failed'
-      errorText.value = result.message
+      failShot(token, result.message)
       return
     }
+    buttonSettled.value = false
     emit('result', { canvas: shotCanvas, result, frame: frameQuad() })
+    phase.value = 'finishing'
+    await nextTick()
+    if (!alive || token !== shotToken) return
+    await tweenCore({
+      fromSize: 28,
+      toSize: 112,
+      fromColor: [255, 255, 255],
+      toColor: [84, 197, 39],
+      duration: EXPAND_MS,
+      ease: easeInOut,
+    })
+    if (!alive || token !== shotToken) return
+    phase.value = 'collapsing'
+    await nextTick()
+    if (!alive || token !== shotToken) return
+    await tweenCore({
+      fromSize: 112,
+      toSize: 0,
+      fromColor: [84, 197, 39],
+      toColor: [84, 197, 39],
+      duration: COLLAPSE_MS,
+      ease: easeIn,
+    })
+    if (!alive || token !== shotToken) return
+    buttonSettled.value = true
+    phase.value = 'review'
+    resetCoreMotion()
+    clearCoreStyle()
   } catch (error) {
     if (!alive || token !== shotToken) return
     console.error(error)
-    phase.value = 'failed'
-    errorText.value = '识别失败'
+    failShot(token, '识别失败')
   }
+}
+
+function playCoreMotion(frames, duration, easing = 'ease-in-out') {
+  const core = shutterCoreEl.value
+  if (!core) return Promise.resolve()
+  resetCoreMotion()
+  const animation = core.animate(frames, {
+    duration,
+    easing,
+    fill: 'forwards',
+  })
+  return Promise.all([
+    animation.finished.catch(() => {}),
+    new Promise((resolve) => {
+      window.setTimeout(resolve, duration)
+    }),
+  ])
+}
+
+function resetCoreMotion() {
+  shutterCoreEl.value?.getAnimations().forEach((animation) => animation.cancel())
+}
+
+function clearCoreStyle() {
+  const core = shutterCoreEl.value
+  if (!core) return
+  core.style.width = ''
+  core.style.height = ''
+  core.style.backgroundColor = ''
+}
+
+function tweenCore({ fromSize, toSize, fromColor, toColor, duration, ease }) {
+  const core = shutterCoreEl.value
+  if (!core) return Promise.resolve()
+  core.style.width = `${fromSize}%`
+  core.style.height = `${fromSize}%`
+  core.style.backgroundColor = mixColor(fromColor, toColor, 0)
+  resetCoreMotion()
+  return new Promise((resolve) => {
+    const started = performance.now()
+    const step = (now) => {
+      const amount = Math.min(1, (now - started) / duration)
+      const eased = ease(amount)
+      const size = fromSize + (toSize - fromSize) * eased
+      core.style.width = `${size}%`
+      core.style.height = `${size}%`
+      core.style.backgroundColor = mixColor(fromColor, toColor, eased)
+      if (amount < 1) requestAnimationFrame(step)
+      else resolve()
+    }
+    requestAnimationFrame(step)
+  })
+}
+
+function mixColor(from, to, amount) {
+  const channel = (index) => Math.round(from[index] + (to[index] - from[index]) * amount)
+  return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`
+}
+
+function easeInOut(amount) {
+  return amount < 0.5 ? 2 * amount * amount : 1 - ((-2 * amount + 2) ** 2) / 2
+}
+
+function easeIn(amount) {
+  return amount * amount * amount
+}
+
+function failShot(token, message) {
+  resetCoreMotion()
+  clearCoreStyle()
+  phase.value = 'failed'
+  errorText.value = message
+  clearNoticeTimer()
+  noticeTimer = window.setTimeout(() => {
+    noticeTimer = 0
+    if (!alive || token !== shotToken) return
+    errorText.value = ''
+    if (!props.photo) retake()
+  }, NOTICE_MS)
+}
+
+function clearNoticeTimer() {
+  if (!noticeTimer) return
+  window.clearTimeout(noticeTimer)
+  noticeTimer = 0
 }
 
 async function waitForOverlay() {
@@ -588,6 +723,9 @@ function retake() {
   errorText.value = ''
   detectedSides.value = null
   shownSides = null
+  clearNoticeTimer()
+  resetCoreMotion()
+  clearCoreStyle()
 }
 
 function visibleCrop(videoWidth, videoHeight) {
@@ -617,6 +755,19 @@ function stopStream(target) {
 </script>
 
 <style scoped>
+.shell.handoff {
+  background: transparent;
+}
+
+.shell.handoff .top,
+.shell.handoff .stage {
+  visibility: hidden;
+}
+
+.shell.handoff.settled .bottom {
+  visibility: hidden;
+}
+
 .shell {
   box-sizing: border-box;
   height: 100dvh;
@@ -781,46 +932,41 @@ function stopStream(target) {
 .shutter-ring {
   position: absolute;
   inset: 0;
-  width: 100%;
-  height: 100%;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 4px solid var(--main);
+  pointer-events: none;
+  transition: border-color 180ms ease-in-out;
 }
 
-.shutter-ring circle {
-  fill: none;
-  stroke: var(--main);
-  stroke-width: 4;
-  transition: stroke 180ms ease-in-out;
+.shutter[data-mode='unavailable'] .shutter-ring {
+  border-color: var(--white-disabled);
 }
 
-.shutter[data-mode='unavailable'] .shutter-ring circle {
-  stroke: var(--white-disabled);
+.shutter[data-mode='searching'] .shutter-ring {
+  border-color: var(--white);
 }
 
 .shutter[data-mode='searching'] .shutter-ring,
 .shutter[data-mode='working'] .shutter-ring {
-  animation: shutter-search 0.9s linear infinite;
+  animation: shutter-breathe 1.2s ease-in-out infinite;
+  will-change: opacity;
 }
 
-.shutter[data-mode='searching'] .shutter-ring circle {
-  stroke: var(--white);
-  stroke-linecap: round;
-  stroke-dasharray: 220 82;
+.shutter[data-mode='finishing'] .shutter-ring {
+  animation: none;
+  opacity: 1;
 }
 
-.shutter[data-mode='working'] .shutter-ring circle {
-  stroke: var(--main);
-  stroke-linecap: round;
-  stroke-dasharray: 70 232;
-}
-
-.shutter[data-mode='working'] .shutter-core {
-  width: 28%;
-  height: 28%;
-  background: var(--main);
+.shutter[data-mode='collapsing'] .shutter-ring {
+  animation: none;
+  opacity: 0;
 }
 
 .shutter[data-mode='working']:disabled,
-.shutter[data-mode='searching']:disabled {
+.shutter[data-mode='searching']:disabled,
+.shutter[data-mode='finishing']:disabled,
+.shutter[data-mode='collapsing']:disabled {
   opacity: 1;
 }
 
@@ -833,13 +979,32 @@ function stopStream(target) {
   transition: background-color 180ms ease-in-out, width 180ms ease-in-out, height 180ms ease-in-out;
 }
 
+.shutter[data-mode='working'] .shutter-core {
+  background: var(--main);
+  transition: none;
+  animation: none;
+}
+
+.shutter[data-mode='finishing'] .shutter-core {
+  width: 28%;
+  height: 28%;
+  background: var(--white);
+  transition: none;
+  animation: none;
+}
+
+.shutter[data-mode='collapsing'] .shutter-core {
+  transition: none;
+  animation: none;
+}
+
 .shutter[data-mode='unavailable'] .shutter-core,
 .shutter[data-mode='searching'] .shutter-core {
   background: var(--white-disabled);
 }
 
 .shutter[data-mode='confirm'] .shutter-core {
-  background: var(--main);
+  background: var(--white);
 }
 
 .shutter-check {
@@ -852,6 +1017,12 @@ function stopStream(target) {
 
 .shutter[data-mode='confirm'] .shutter-check {
   opacity: 1;
+}
+
+.shutter[data-mode='working'] .shutter-check,
+.shutter[data-mode='finishing'] .shutter-check,
+.shutter[data-mode='collapsing'] .shutter-check {
+  opacity: 0;
 }
 
 .shutter-check path {
@@ -870,9 +1041,13 @@ function stopStream(target) {
   cursor: default;
 }
 
-@keyframes shutter-search {
-  to {
-    transform: rotate(360deg);
+@keyframes shutter-breathe {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 1;
   }
 }
 
@@ -899,4 +1074,5 @@ function stopStream(target) {
     height: 82%;
   }
 }
+
 </style>
