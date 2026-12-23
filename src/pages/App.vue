@@ -1,11 +1,12 @@
 <template>
-  <HomeView v-if="page === 'home'" @start="openCapture" @photo="openPhoto" />
+  <HomeView v-if="page === 'home'" v-model:debug="debug" @start="openCapture" @photo="openPhoto" />
   <CaptureView
     v-if="page === 'capture' || page === 'result'"
     :class="{ 'capture-front': page === 'result' }"
     :stream="captureStream"
     :photo="photo"
     :handoff="page === 'result'"
+    :debug="debug"
     @back="closeCapture"
     @result="openResult"
     @cancel="cancelResult"
@@ -22,6 +23,7 @@ import CaptureView from './CaptureView.vue'
 const ResultView = defineAsyncComponent(() => import('./ResultView.vue'))
 
 const page = ref('home')
+const debug = ref(false)
 const captureStream = shallowRef(null)
 const photo = shallowRef(null)
 const shot = shallowRef(null)

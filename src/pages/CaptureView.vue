@@ -36,6 +36,13 @@
         </div>
       </div>
 
+      <aside v-if="debug && timingMarks.length" class="timing">
+        <p v-for="mark in timingMarks" :key="`${mark.label}-${mark.elapsed}`">
+          {{ mark.label }} {{ mark.elapsed.toFixed(1) }}ms
+          <span v-if="mark.step">+{{ mark.step.toFixed(1) }}</span>
+        </p>
+      </aside>
+
       <footer class="bottom">
         <button
           ref="shutterEl"
@@ -53,7 +60,7 @@
             <path d="M8 15h14M16 9l6 6-6 6" />
           </svg>
           <svg class="shutter-retry" viewBox="0 0 30 30" aria-hidden="true">
-            <path d="M21.5 18.1a7.2 7.2 0 1 1-1.5-8.3" />
+            <path d="M21.5 18.1a7.2 7.2 0 1 1-0.3-6.9" />
             <path d="M22.2 6.6v5.4h-5.4" />
           </svg>
         </button>
@@ -73,6 +80,7 @@ const props = defineProps({
   stream: { type: Object, default: null },
   photo: { type: Object, default: null },
   handoff: { type: Boolean, default: false },
+  debug: { type: Boolean, default: false },
 })
 const emit = defineEmits(['back', 'result', 'cancel'])
 
@@ -92,6 +100,7 @@ const flashKey = ref(0)
 const frozen = ref(false)
 const phase = ref(props.photo ? 'finding' : 'live')
 const detectedSides = ref(null)
+const timingMarks = ref([])
 const EDGE_COLOR = '#fff'
 
 const buttonEnabled = computed(() => {
@@ -100,7 +109,7 @@ const buttonEnabled = computed(() => {
 })
 const shutterMode = computed(() => {
   if (phase.value === 'finishing' || phase.value === 'collapsing') return phase.value
-  if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'searching'
+  if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'finding'
   if (phase.value === 'review') return 'confirm'
   if (phase.value === 'failed') return tableSides || props.photo ? 'retry' : 'ready'
   if (!ready.value || errorText.value) return 'unavailable'
@@ -135,6 +144,7 @@ const FOCUS_MS = 250
 const DIM_AMOUNT = 0.45
 const NOTICE_MS = 600
 const START_MS = 450
+const FIND_MS = 60
 const EXPAND_MS = 150
 const COLLAPSE_MS = 450
 let noticeTimer = 0
@@ -578,6 +588,11 @@ async function capture() {
 async function findTable(token) {
   await nextPaint()
   if (!alive || token !== shotToken || !shotCanvas) return
+  await playCoreMotion([
+    { width: '82%', height: '82%', backgroundColor: '#ffffff' },
+    { width: '76%', height: '76%', backgroundColor: '#ffffff' },
+  ], FIND_MS)
+  if (!alive || token !== shotToken || !shotCanvas) return
   try {
     await waitForOpencv()
     if (!alive || token !== shotToken) return
@@ -591,6 +606,8 @@ async function findTable(token) {
     }
     tableSides = sides
     projectTable()
+    resetCoreMotion()
+    clearCoreStyle()
     phase.value = 'review'
   } catch (error) {
     if (!alive || token !== shotToken) return
@@ -613,7 +630,10 @@ async function confirmTable() {
   ], START_MS)
   if (!alive || token !== shotToken) return
   try {
-    const result = await recognize(shotCanvas, undefined, tableSides)
+    timingMarks.value = []
+    const result = await recognize(shotCanvas, undefined, tableSides, props.debug ? (marks) => {
+      timingMarks.value = marks
+    } : undefined)
     if (!alive || token !== shotToken) return
     if (!result.ok) {
       failBallDetect(token, result.message)
@@ -845,6 +865,28 @@ function stopStream(target) {
   visibility: hidden;
 }
 
+.timing {
+  position: fixed;
+  top: 3.2rem;
+  right: 0.6rem;
+  z-index: 4;
+  max-width: 11rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 0.4rem;
+  background: rgb(0 0 0 / 72%);
+  color: #fff;
+  font: 11px/1.35 ui-monospace, monospace;
+  pointer-events: none;
+}
+
+.timing p {
+  margin: 0;
+}
+
+.timing span {
+  color: #9f9;
+}
+
 .shell {
   box-sizing: border-box;
   height: 100dvh;
@@ -1030,11 +1072,6 @@ function stopStream(target) {
   border-color: var(--white-disabled);
 }
 
-.shutter[data-mode='searching'] .shutter-ring {
-  border-color: var(--white);
-}
-
-.shutter[data-mode='searching'] .shutter-ring,
 .shutter[data-mode='working'] .shutter-ring {
   animation: shutter-breathe 1.2s ease-in-out infinite;
   will-change: opacity;
@@ -1051,7 +1088,7 @@ function stopStream(target) {
 }
 
 .shutter[data-mode='working']:disabled,
-.shutter[data-mode='searching']:disabled,
+.shutter[data-mode='finding']:disabled,
 .shutter[data-mode='finishing']:disabled,
 .shutter[data-mode='collapsing']:disabled {
   opacity: 1;
@@ -1072,6 +1109,12 @@ function stopStream(target) {
   animation: none;
 }
 
+.shutter[data-mode='finding'] .shutter-core {
+  background: var(--white);
+  transition: none;
+  animation: none;
+}
+
 .shutter[data-mode='finishing'] .shutter-core {
   width: 28%;
   height: 28%;
@@ -1085,8 +1128,7 @@ function stopStream(target) {
   animation: none;
 }
 
-.shutter[data-mode='unavailable'] .shutter-core,
-.shutter[data-mode='searching'] .shutter-core {
+.shutter[data-mode='unavailable'] .shutter-core {
   background: var(--white-disabled);
 }
 
@@ -1123,7 +1165,7 @@ function stopStream(target) {
 .shutter-retry path {
   fill: none;
   stroke: var(--black);
-  stroke-width: 2.6;
+  stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
 }

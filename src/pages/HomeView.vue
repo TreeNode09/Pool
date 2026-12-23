@@ -6,6 +6,10 @@
     <p v-if="loadError" class="error">{{ loadError }}</p>
     <button type="button" :disabled="opening || loadState !== 'ready'" @click="start">开始检测</button>
     <button type="button" class="secondary" :disabled="opening || loadState !== 'ready'" @click="pick">选择图片</button>
+    <label class="debug-toggle">
+      <input v-model="debug" type="checkbox" />
+      调试耗时
+    </label>
     <input ref="fileEl" class="file" type="file" accept="image/*" @change="onFile" />
     <p v-if="errorText" class="error">{{ errorText }}</p>
   </main>
@@ -19,6 +23,7 @@ import { preloadModel } from '../detect/model.js'
 import { waitForOpencv } from '../opencv.js'
 
 const emit = defineEmits(['start', 'photo'])
+const debug = defineModel('debug', { type: Boolean, default: false })
 
 const opening = ref(false)
 const fileEl = ref(null)
@@ -163,6 +168,13 @@ button:disabled {
 
 .file {
   display: none;
+}
+
+.debug-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.95rem;
 }
 
 .status[data-state='ready'] {
