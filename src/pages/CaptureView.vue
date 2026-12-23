@@ -38,6 +38,7 @@
 
       <footer class="bottom">
         <button
+          ref="shutterEl"
           type="button"
           class="shutter"
           :class="{ snap: snapButton }"
@@ -52,7 +53,7 @@
             <path d="M8 15h14M16 9l6 6-6 6" />
           </svg>
           <svg class="shutter-retry" viewBox="0 0 30 30" aria-hidden="true">
-            <path d="M22.2 15a7.2 7.2 0 1 1-2.2-5.2" />
+            <path d="M21.5 18.1a7.2 7.2 0 1 1-1.5-8.3" />
             <path d="M22.2 6.6v5.4h-5.4" />
           </svg>
         </button>
@@ -81,6 +82,7 @@ const videoEl = ref(null)
 const stillEl = ref(null)
 const dimEl = ref(null)
 const overlayEl = ref(null)
+const shutterEl = ref(null)
 const shutterCoreEl = ref(null)
 const ready = ref(false)
 const buttonSettled = ref(false)
@@ -100,7 +102,7 @@ const shutterMode = computed(() => {
   if (phase.value === 'finishing' || phase.value === 'collapsing') return phase.value
   if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'searching'
   if (phase.value === 'review') return 'confirm'
-  if (phase.value === 'failed') return props.photo ? 'retry' : 'ready'
+  if (phase.value === 'failed') return tableSides || props.photo ? 'retry' : 'ready'
   if (!ready.value || errorText.value) return 'unavailable'
   return 'ready'
 })
@@ -108,7 +110,7 @@ const buttonLabel = computed(() => {
   if (phase.value === 'working' || phase.value === 'finishing' || phase.value === 'collapsing') return '正在识别'
   if (phase.value === 'finding') return '正在检测台面'
   if (phase.value === 'review') return '确认'
-  if (phase.value === 'failed') return props.photo ? '重试' : '重拍'
+  if (phase.value === 'failed') return tableSides || props.photo ? '重试' : '重拍'
   return '拍照'
 })
 
@@ -136,6 +138,7 @@ const START_MS = 450
 const EXPAND_MS = 150
 const COLLAPSE_MS = 450
 let noticeTimer = 0
+let snapToken = 0
 
 watch(() => props.handoff, (handoff, wasHandoff) => {
   if (wasHandoff && !handoff && isBallDetecting(phase.value)) cancelDetect(false)
@@ -179,6 +182,7 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(overlayFrame)
   overlayObserver?.disconnect()
   clearNoticeTimer()
+  snapToken += 1
   resetCoreMotion()
   stopCamera()
 })
@@ -491,13 +495,29 @@ function cancelDetect(closeResult = true) {
   buttonSettled.value = false
   errorText.value = ''
   if (closeResult && props.handoff) emit('cancel')
+  releaseSnapAfterPaint()
+}
+
+function releaseSnapAfterPaint() {
+  const token = ++snapToken
   nextTick(() => {
-    snapButton.value = false
+    const shutter = shutterEl.value
+    if (shutter) void shutter.offsetWidth
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (token !== snapToken) return
+        snapButton.value = false
+      })
+    })
   })
 }
 
 function onShutter() {
   if (phase.value === 'failed') {
+    if (tableSides && shotCanvas) {
+      confirmTable()
+      return
+    }
     if (props.photo) preparePhoto()
     else retake()
     return
@@ -580,7 +600,7 @@ async function findTable(token) {
 }
 
 async function confirmTable() {
-  if (phase.value !== 'review' || !shotCanvas || !tableSides) return
+  if ((phase.value !== 'review' && phase.value !== 'failed') || !shotCanvas || !tableSides) return
   const token = shotToken
   phase.value = 'working'
   buttonSettled.value = false
@@ -726,7 +746,7 @@ function failShot(token, message) {
 function failBallDetect(token, message) {
   resetCoreMotion()
   clearCoreStyle()
-  phase.value = 'review'
+  phase.value = 'failed'
   errorText.value = message
   clearNoticeTimer()
   noticeTimer = window.setTimeout(() => {
@@ -1073,13 +1093,14 @@ function stopStream(target) {
 .shutter[data-mode='confirm'] .shutter-core,
 .shutter[data-mode='retry'] .shutter-core {
   background: var(--white);
+  transition: none;
 }
 
 .shutter-check,
 .shutter-retry {
   position: absolute;
-  width: 42%;
-  height: 42%;
+  width: 54%;
+  height: 54%;
   opacity: 0;
   pointer-events: none;
 }
