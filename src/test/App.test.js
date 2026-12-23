@@ -1,6 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../pages/App.vue'
+import { openCamera } from '../camera.js'
 
 const recognize = vi.fn()
 const locateTable = vi.fn()
@@ -87,8 +88,17 @@ function stubBrowser() {
     finished: Promise.resolve(),
     cancel() {},
   })
+  HTMLMediaElement.prototype.play = () => Promise.resolve()
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { configurable: true, get: () => 720 })
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 1080 })
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 320 })
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 420 })
+}
+
+function fakeStream() {
+  return {
+    getTracks: () => [{ stop() {} }],
+  }
 }
 
 async function openAlbumConfirm(wrapper) {
@@ -109,6 +119,8 @@ describe('App result navigation', () => {
   beforeEach(() => {
     stubBrowser()
     locateTable.mockReturnValue(TABLE_SIDES)
+    openCamera.mockReset()
+    openCamera.mockResolvedValue(fakeStream())
     recognize.mockResolvedValue({
       ok: true,
       corners: [[40, 30], [160, 30], [160, 120], [40, 120]],
@@ -138,6 +150,46 @@ describe('App result navigation', () => {
     expect(wrapper.find('.result-back').exists()).toBe(false)
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    wrapper.unmount()
+  })
+
+  it('opens the live camera from the home page', async () => {
+    const wrapper = mount(App, { attachTo: document.body })
+    await vi.waitFor(() => {
+      expect(wrapper.get('.status').attributes('data-state')).toBe('ready')
+    })
+
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    })
+
+    expect(openCamera).toHaveBeenCalled()
+    expect(wrapper.find('video').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('returns from the camera confirm page to the live camera', async () => {
+    const wrapper = mount(App, { attachTo: document.body })
+    await vi.waitFor(() => {
+      expect(wrapper.get('.status').attributes('data-state')).toBe('ready')
+    })
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    })
+
+    await wrapper.get('.shutter').trigger('click')
+    await vi.waitFor(() => {
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    })
+    await wrapper.get('.back').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    expect(wrapper.find('video').exists()).toBe(true)
     wrapper.unmount()
   })
 })

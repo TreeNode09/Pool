@@ -24,6 +24,7 @@ export function locateTable(canvas) {
 }
 
 export async function recognize(canvas, profile = SNOOKER, quadrilateral = null) {
+  // throw new Error('识别失败')
   const cv = globalThis.cv
   if (typeof cv?.imread !== 'function') throw new Error('OpenCV 还没有就绪')
   const src = cv.imread(canvas)
