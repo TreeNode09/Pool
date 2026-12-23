@@ -18,8 +18,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { cameraErrorText, openCamera } from '../camera.js'
-import { SNOOKER } from '../detect/game.js'
-import { preloadModel } from '../detect/model.js'
+import { startDetectWorker } from '../detect/worker-client.js'
 import { waitForOpencv } from '../opencv.js'
 
 const emit = defineEmits(['start', 'photo'])
@@ -54,11 +53,11 @@ onMounted(() => {
     opencvState.value = 'error'
     opencvError.value = error instanceof Error ? error.message : 'OpenCV 加载失败'
   })
-  preloadModel(SNOOKER.modelUrl).then(() => {
+  startDetectWorker().then(() => {
     modelState.value = 'ready'
   }).catch((error) => {
     modelState.value = 'error'
-    modelError.value = '模型加载失败'
+    modelError.value = error instanceof Error ? error.message : '模型加载失败'
     console.error(error)
   })
 })

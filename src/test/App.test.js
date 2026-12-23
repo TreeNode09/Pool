@@ -10,13 +10,10 @@ vi.mock('../opencv.js', () => ({
   waitForOpencv: () => Promise.resolve(),
 }))
 
-vi.mock('../detect/recognize.js', () => ({
+vi.mock('../detect/worker-client.js', () => ({
+  startDetectWorker: () => Promise.resolve(),
   locateTable: (...args) => locateTable(...args),
   recognize: (...args) => recognize(...args),
-}))
-
-vi.mock('../detect/model.js', () => ({
-  preloadModel: () => Promise.resolve(),
 }))
 
 vi.mock('../camera.js', () => ({

@@ -72,8 +72,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { cameraErrorText, openCamera } from '../camera.js'
-import { waitForOpencv } from '../opencv.js'
-import { locateTable, recognize } from '../detect/recognize.js'
+import { locateTable, recognize, startDetectWorker } from '../detect/worker-client.js'
 import { isBallDetecting, resolveBackAction } from '../capture-nav.js'
 
 const props = defineProps({
@@ -584,11 +583,11 @@ async function findTable(token) {
   ], FIND_MS)
   if (!alive || token !== shotToken || !shotCanvas) return
   try {
-    await waitForOpencv()
+    await startDetectWorker()
     if (!alive || token !== shotToken) return
     await waitForOverlay()
     if (!alive || token !== shotToken) return
-    const sides = locateTable(shotCanvas)
+    const sides = await locateTable(shotCanvas)
     if (!alive || token !== shotToken) return
     if (!sides) {
       failShot(token, '没有找到台面')

@@ -5,13 +5,14 @@ import { openCamera } from '../camera.js'
 
 const recognize = vi.fn()
 const locateTable = vi.fn()
-const waitForOpencv = vi.fn(() => Promise.resolve())
+const startDetectWorker = vi.fn(() => Promise.resolve())
 
 vi.mock('../opencv.js', () => ({
-  waitForOpencv: (...args) => waitForOpencv(...args),
+  waitForOpencv: () => Promise.resolve(),
 }))
 
-vi.mock('../detect/recognize.js', () => ({
+vi.mock('../detect/worker-client.js', () => ({
+  startDetectWorker: (...args) => startDetectWorker(...args),
   locateTable: (...args) => locateTable(...args),
   recognize: (...args) => recognize(...args),
 }))
@@ -138,8 +139,8 @@ async function mountCameraConfirm() {
 describe('CaptureView interrupt', () => {
   beforeEach(() => {
     stubBrowser()
-    waitForOpencv.mockReset()
-    waitForOpencv.mockResolvedValue()
+    startDetectWorker.mockReset()
+    startDetectWorker.mockResolvedValue()
     locateTable.mockReset()
     locateTable.mockReturnValue(TABLE_SIDES)
     recognize.mockReset()
@@ -163,9 +164,9 @@ describe('CaptureView interrupt', () => {
   })
 
   it('returns an album table search to the home page and ignores a late table result', async () => {
-    let finishOpencv
-    waitForOpencv.mockImplementation(() => new Promise((resolve) => {
-      finishOpencv = resolve
+    let finishWorker
+    startDetectWorker.mockImplementation(() => new Promise((resolve) => {
+      finishWorker = resolve
     }))
     const wrapper = mount(CaptureView, {
       props: { photo: photoProp() },
@@ -174,13 +175,13 @@ describe('CaptureView interrupt', () => {
     await flushPromises()
     await vi.waitFor(() => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
-      expect(waitForOpencv).toHaveBeenCalled()
+      expect(startDetectWorker).toHaveBeenCalled()
     })
 
     await wrapper.get('.back').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
     wrapper.unmount()
-    finishOpencv()
+    finishWorker()
     await flushPromises()
     await new Promise((resolve) => setTimeout(resolve, 50))
 
@@ -503,8 +504,8 @@ describe('CaptureView interrupt', () => {
 describe('CaptureView camera', () => {
   beforeEach(() => {
     stubBrowser()
-    waitForOpencv.mockReset()
-    waitForOpencv.mockResolvedValue()
+    startDetectWorker.mockReset()
+    startDetectWorker.mockResolvedValue()
     locateTable.mockReset()
     locateTable.mockReturnValue(TABLE_SIDES)
     recognize.mockReset()
@@ -547,21 +548,21 @@ describe('CaptureView camera', () => {
   })
 
   it('returns a camera table search to the live camera', async () => {
-    let finishOpencv
-    waitForOpencv.mockImplementation(() => new Promise((resolve) => {
-      finishOpencv = resolve
+    let finishWorker
+    startDetectWorker.mockImplementation(() => new Promise((resolve) => {
+      finishWorker = resolve
     }))
     const wrapper = await mountCamera()
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
-      expect(waitForOpencv).toHaveBeenCalled()
+      expect(startDetectWorker).toHaveBeenCalled()
     })
 
     await wrapper.get('.back').trigger('click')
     await flushPromises()
-    finishOpencv()
+    finishWorker()
     await flushPromises()
 
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
