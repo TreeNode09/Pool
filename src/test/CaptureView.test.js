@@ -173,7 +173,7 @@ describe('CaptureView interrupt', () => {
     })
     await flushPromises()
     await vi.waitFor(() => {
-      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('searching')
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
       expect(waitForOpencv).toHaveBeenCalled()
     })
 
@@ -555,7 +555,7 @@ describe('CaptureView camera', () => {
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
-      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('searching')
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
       expect(waitForOpencv).toHaveBeenCalled()
     })
 

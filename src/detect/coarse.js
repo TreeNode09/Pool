@@ -26,7 +26,7 @@ export function readTable(cv, image) {
   return { quadrilateral, lightness: toLightness(cv, image) }
 }
 
-export function getCandidates(cv, image, table) {
+export async function getCandidates(cv, image, table, pause) {
   if (!table?.quadrilateral || !table.lightness) return []
   const owned = []
   const keep = (mat) => {
@@ -43,6 +43,7 @@ export function getCandidates(cv, image, table) {
     if (cv.countNonZero(bed) === 0) return []
 
     const scale = Math.max(medianDiameter(bed, axes), 1)
+    await pause?.('台面掩膜')
     const pocket = odd(scale * POCKET_DIAMETERS)
     const kernel = keep(cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(pocket, pocket)))
     const search = keep(new cv.Mat())
@@ -56,6 +57,7 @@ export function getCandidates(cv, image, table) {
       cv.morphologyDefaultBorderValue(),
     )
     if (cv.countNonZero(search) === 0) return []
+    await pause?.('台面区域')
 
     const bounds = ballBounds(rows, cols, quadrilateral, scale, reference)
     const width = bounds.x1 - bounds.x0
@@ -65,12 +67,15 @@ export function getCandidates(cv, image, table) {
     const light = keep(cropClone(cv, lightness, bounds))
     const region = keep(cropClone(cv, search, bounds))
     const local = keep(localCloth(cv, light, region, reference))
+    await pause?.('局部台呢')
     const centers = bodyCenters(cv, light, local, region, axes, bounds, owned)
-    for (const spot of specularCenters(cv, light, region, axes, bounds, scale, owned)) {
+    await pause?.('球体中心')
+    for (const spot of await specularCenters(cv, light, region, axes, bounds, scale, owned, pause)) {
       const limit = spot.diameter * SPECULAR_SEPARATION
       const taken = centers.some((center) => (spot.x - center.x) ** 2 + (spot.y - center.y) ** 2 < limit ** 2)
       if (!taken) centers.push(spot)
     }
+    await pause?.('高光中心')
 
     const candidates = []
     for (const center of centers) {
@@ -85,6 +90,7 @@ export function getCandidates(cv, image, table) {
         side,
       })
     }
+    await pause?.('裁切窗口')
     return candidates
   } finally {
     for (const mat of owned) release(mat)
@@ -95,19 +101,43 @@ export function toLightness(cv, image) {
   const rgb = new cv.Mat()
   const hls = new cv.Mat()
   try {
-    if (image.channels() === 4) cv.cvtColor(image, rgb, cv.COLOR_RGBA2RGB)
-    else cv.cvtColor(image, rgb, cv.COLOR_BGR2RGB)
-    cv.cvtColor(rgb, hls, cv.COLOR_RGB2HLS)
-    const lightness = new cv.Mat(hls.rows, hls.cols, cv.CV_8UC1)
-    const source = hls.data
-    const destination = lightness.data
-    const pixels = hls.rows * hls.cols
-    for (let index = 0; index < pixels; index++) destination[index] = source[index * 3 + 1]
+    convertToHls(cv, image, rgb, hls)
+    return copyLightness(hls)
+  } finally {
+    release(rgb)
+    release(hls)
+  }
+}
+
+export async function toLightnessAsync(cv, image, pause) {
+  const rgb = new cv.Mat()
+  const hls = new cv.Mat()
+  try {
+    convertToHls(cv, image, rgb, hls)
+    await pause?.('色彩转换')
+    const lightness = copyLightness(hls)
+    await pause?.('亮度通道')
     return lightness
   } finally {
     release(rgb)
     release(hls)
   }
+}
+
+function convertToHls(cv, image, rgb, hls) {
+  if (image.channels() === 4) cv.cvtColor(image, rgb, cv.COLOR_RGBA2RGB)
+  else cv.cvtColor(image, rgb, cv.COLOR_BGR2RGB)
+  cv.cvtColor(rgb, hls, cv.COLOR_RGB2HLS)
+}
+
+function copyLightness(hls) {
+  const cv = globalThis.cv
+  const lightness = new cv.Mat(hls.rows, hls.cols, cv.CV_8UC1)
+  const source = hls.data
+  const destination = lightness.data
+  const pixels = hls.rows * hls.cols
+  for (let index = 0; index < pixels; index++) destination[index] = source[index * 3 + 1]
+  return lightness
 }
 
 function ballDiameter(quadrilateral) {
@@ -292,7 +322,7 @@ function bodyCenters(cv, lightness, local, region, axes, bounds, owned) {
   return componentCenters(cv, kept, axes, bounds.x0, bounds.y0)
 }
 
-function specularCenters(cv, lightness, region, axes, bounds, scale, owned) {
+async function specularCenters(cv, lightness, region, axes, bounds, scale, owned, pause) {
   const spotSize = odd(scale * SPECULAR_KERNEL)
   const spanSize = odd(scale * SPECULAR_SEPARATION)
   const spot = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(spotSize, spotSize))
@@ -304,6 +334,7 @@ function specularCenters(cv, lightness, region, axes, bounds, scale, owned) {
   const border = cv.morphologyDefaultBorderValue()
   cv.morphologyEx(lightness, hat, cv.MORPH_TOPHAT, spot, anchor, 1, cv.BORDER_CONSTANT, border)
   cv.dilate(hat, dilated, span, anchor, 1, cv.BORDER_CONSTANT, border)
+  await pause?.('高光形态')
 
   const hatData = hat.data
   const wide = dilated.data
