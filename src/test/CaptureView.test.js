@@ -1,6 +1,7 @@
 import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CaptureView from '../pages/CaptureView.vue'
+import { openCamera } from '../camera.js'
 
 const recognize = vi.fn()
 const locateTable = vi.fn()
@@ -66,8 +67,17 @@ function stubBrowser() {
     finished: Promise.resolve(),
     cancel() {},
   })
+  HTMLMediaElement.prototype.play = () => Promise.resolve()
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', { configurable: true, get: () => 720 })
+  Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', { configurable: true, get: () => 1080 })
   Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 320 })
   Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 420 })
+}
+
+function fakeStream() {
+  return {
+    getTracks: () => [{ stop() {} }],
+  }
 }
 
 function photoProp() {
@@ -102,6 +112,29 @@ async function mountAlbumMissingTable() {
   return wrapper
 }
 
+async function mountCamera() {
+  const wrapper = mount(CaptureView, {
+    props: { stream: fakeStream() },
+    attachTo: document.body,
+  })
+  await flushPromises()
+  await vi.waitFor(() => {
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    expect(wrapper.get('.shutter').element.disabled).toBe(false)
+  })
+  return wrapper
+}
+
+async function mountCameraConfirm() {
+  const wrapper = await mountCamera()
+  await wrapper.get('.shutter').trigger('click')
+  await flushPromises()
+  await vi.waitFor(() => {
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+  })
+  return wrapper
+}
+
 describe('CaptureView interrupt', () => {
   beforeEach(() => {
     stubBrowser()
@@ -110,6 +143,8 @@ describe('CaptureView interrupt', () => {
     locateTable.mockReset()
     locateTable.mockReturnValue(TABLE_SIDES)
     recognize.mockReset()
+    openCamera.mockReset()
+    openCamera.mockResolvedValue(fakeStream())
     vi.spyOn(console, 'error').mockImplementation(() => {})
   })
 
@@ -311,7 +346,7 @@ describe('CaptureView interrupt', () => {
     wrapper.unmount()
   })
 
-  it('returns to confirm when ball detection throws', async () => {
+  it('shows a retry button when ball detection throws', async () => {
     recognize.mockRejectedValue(new Error('模型推理失败'))
     const wrapper = await mountAlbum()
     await confirmAlbum(wrapper)
@@ -320,8 +355,8 @@ describe('CaptureView interrupt', () => {
     })
 
     expect(wrapper.get('.notice').text()).toBe('识别失败')
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
     expect(wrapper.emitted('result')).toBeUndefined()
     wrapper.unmount()
   })
@@ -335,8 +370,8 @@ describe('CaptureView interrupt', () => {
     })
 
     expect(wrapper.get('.notice').text()).toBe('没有找到台面')
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
     expect(wrapper.emitted('result')).toBeUndefined()
     wrapper.unmount()
   })
@@ -353,8 +388,8 @@ describe('CaptureView interrupt', () => {
     await flushPromises()
 
     expect(wrapper.find('.notice').exists()).toBe(false)
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
     wrapper.unmount()
@@ -365,7 +400,7 @@ describe('CaptureView interrupt', () => {
     const wrapper = await mountAlbum()
     await confirmAlbum(wrapper)
     await vi.waitFor(() => {
-      expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+      expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
     })
 
     recognize.mockReset()
@@ -461,6 +496,175 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.find('.notice').exists()).toBe(false)
     expect(wrapper.emitted('result')).toBeUndefined()
+    wrapper.unmount()
+  })
+})
+
+describe('CaptureView camera', () => {
+  beforeEach(() => {
+    stubBrowser()
+    waitForOpencv.mockReset()
+    waitForOpencv.mockResolvedValue()
+    locateTable.mockReset()
+    locateTable.mockReturnValue(TABLE_SIDES)
+    recognize.mockReset()
+    openCamera.mockReset()
+    openCamera.mockResolvedValue(fakeStream())
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+  })
+
+  afterEach(() => {
+    document.body.innerHTML = ''
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('shows the shutter after the camera stream is ready', async () => {
+    const wrapper = await mountCamera()
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('ready')
+    expect(wrapper.find('video').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('returns the live camera to the home page', async () => {
+    const wrapper = await mountCamera()
+    await wrapper.get('.back').trigger('click')
+    expect(wrapper.emitted('back')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('shows an error when the camera cannot be opened', async () => {
+    openCamera.mockRejectedValue(new Error('无法使用摄像头'))
+    const wrapper = mount(CaptureView, { attachTo: document.body })
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.find('.notice').exists()).toBe(true)
+    })
+
+    expect(wrapper.get('.notice').text()).toBe('无法使用摄像头')
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('unavailable')
+    wrapper.unmount()
+  })
+
+  it('returns a camera table search to the live camera', async () => {
+    let finishOpencv
+    waitForOpencv.mockImplementation(() => new Promise((resolve) => {
+      finishOpencv = resolve
+    }))
+    const wrapper = await mountCamera()
+    await wrapper.get('.shutter').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('searching')
+      expect(waitForOpencv).toHaveBeenCalled()
+    })
+
+    await wrapper.get('.back').trigger('click')
+    await flushPromises()
+    finishOpencv()
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    expect(wrapper.emitted('back')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('finds a table after pressing the camera shutter', async () => {
+    const wrapper = await mountCameraConfirm()
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.find('.notice').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('returns a camera missing-table page to the live camera', async () => {
+    locateTable.mockReturnValue(null)
+    const wrapper = await mountCamera()
+    await wrapper.get('.shutter').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.find('.notice').exists()).toBe(true)
+    })
+
+    expect(wrapper.get('.notice').text()).toBe('没有找到台面')
+    await wrapper.get('.back').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    expect(wrapper.emitted('back')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('returns to live after a camera missing-table notice disappears', async () => {
+    locateTable.mockReturnValue(null)
+    const wrapper = await mountCamera()
+    await wrapper.get('.shutter').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.find('.notice').exists()).toBe(true)
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 700))
+    await flushPromises()
+
+    expect(wrapper.find('.notice').exists()).toBe(false)
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    expect(wrapper.get('.shutter').element.disabled).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('returns a camera confirm page to the live camera', async () => {
+    const wrapper = await mountCameraConfirm()
+    await wrapper.get('.back').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
+    expect(wrapper.emitted('back')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('cancels camera ball detection and stays on confirm', async () => {
+    recognize.mockImplementation(() => new Promise(() => {}))
+    const wrapper = await mountCameraConfirm()
+    await wrapper.get('.shutter').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+
+    await wrapper.get('.back').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    expect(wrapper.emitted('back')).toBeUndefined()
+    expect(wrapper.emitted('result')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('shows a retry button when camera ball detection throws', async () => {
+    recognize.mockRejectedValue(new Error('模型推理失败'))
+    const wrapper = await mountCameraConfirm()
+    await wrapper.get('.shutter').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.find('.notice').exists()).toBe(true)
+    })
+
+    expect(wrapper.get('.notice').text()).toBe('识别失败')
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
+    wrapper.unmount()
+  })
+
+  it('opens the result page after camera ball detection succeeds', async () => {
+    recognize.mockResolvedValue(TABLE_RESULT)
+    const wrapper = await mountCameraConfirm()
+    await wrapper.get('.shutter').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.emitted('result')).toHaveLength(1)
+    })
+
+    expect(wrapper.emitted('result')[0][0].result.ok).toBe(true)
     wrapper.unmount()
   })
 })
