@@ -138,8 +138,6 @@ let presenceFrom = 0
 let presenceTo = 0
 let presenceStarted = 0
 const pauseReasons = new Set()
-const portraitMedia = window.matchMedia('(orientation: portrait), (pointer: fine)')
-
 const FOCUS_MS = 250
 const DIM_AMOUNT = 0.45
 const NOTICE_MS = 600
@@ -158,9 +156,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pagehide', onPageHide)
   window.addEventListener('pageshow', onPageShow)
-  portraitMedia.addEventListener('change', onPortraitChange)
   if (document.hidden) pauseReasons.add('hidden')
-  if (!portraitMedia.matches) pauseReasons.add('orientation')
 
   if (props.photo) {
     ready.value = pauseReasons.size === 0
@@ -188,7 +184,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibility)
   window.removeEventListener('pagehide', onPageHide)
   window.removeEventListener('pageshow', onPageShow)
-  portraitMedia.removeEventListener('change', onPortraitChange)
   cancelAnimationFrame(overlayFrame)
   overlayObserver?.disconnect()
   clearNoticeTimer()
@@ -252,11 +247,6 @@ function onPageHide() {
 
 function onPageShow() {
   if (!document.hidden) unpause('hidden')
-}
-
-function onPortraitChange() {
-  if (portraitMedia.matches) unpause('orientation')
-  else pause('orientation')
 }
 
 function pause(reason) {
