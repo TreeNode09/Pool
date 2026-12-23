@@ -12,7 +12,6 @@
     @cancel="cancelResult"
   />
   <ResultView v-if="page === 'result'" class="result-layer" :shot="shot" @back="backToCapture" />
-  <div class="landscape">请竖屏使用</div>
 </template>
 
 <script setup>
@@ -109,24 +108,4 @@ body {
   pointer-events: none;
 }
 
-.landscape {
-  display: none;
-}
-
-@media (orientation: landscape) and (pointer: coarse) {
-  .landscape {
-    position: fixed;
-    inset: 0;
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--black);
-    color: var(--white);
-    font-family: system-ui, sans-serif;
-    font-size: 1.05rem;
-    font-weight: 650;
-    line-height: 1.4;
-  }
-}
 </style>
