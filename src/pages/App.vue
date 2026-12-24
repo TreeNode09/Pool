@@ -7,11 +7,20 @@
     :photo="photo"
     :handoff="page === 'result'"
     :debug="debug"
+    :result-ready="resultReady"
     @back="closeCapture"
     @result="openResult"
     @cancel="cancelResult"
+    @settled="revealResult"
   />
-  <ResultView v-if="page === 'result'" class="result-layer" :shot="shot" @back="backToCapture" />
+  <ResultView
+    v-if="page === 'result'"
+    class="result-layer"
+    :shot="shot"
+    :reveal="resultReveal"
+    @back="backToCapture"
+    @ready="markResultReady"
+  />
 </template>
 
 <script setup>
@@ -26,6 +35,8 @@ const debug = ref(false)
 const captureStream = shallowRef(null)
 const photo = shallowRef(null)
 const shot = shallowRef(null)
+const resultReady = ref(false)
+const resultReveal = ref(false)
 
 function releasePhoto() {
   const url = photo.value?.url
@@ -54,17 +65,31 @@ function closeCapture() {
 }
 
 function openResult(payload) {
+  resultReady.value = false
+  resultReveal.value = false
   shot.value = payload
   page.value = 'result'
 }
 
+function markResultReady() {
+  resultReady.value = true
+}
+
+function revealResult() {
+  resultReveal.value = true
+}
+
 function backToCapture() {
   shot.value = null
+  resultReady.value = false
+  resultReveal.value = false
   page.value = 'capture'
 }
 
 function cancelResult() {
   shot.value = null
+  resultReady.value = false
+  resultReveal.value = false
   page.value = 'capture'
 }
 </script>

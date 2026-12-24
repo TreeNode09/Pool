@@ -6,6 +6,7 @@ import { openCamera } from '../camera.js'
 const recognize = vi.fn()
 const locateTable = vi.fn()
 const startDetectWorker = vi.fn(() => Promise.resolve())
+const cancelDetectWork = vi.fn()
 
 vi.mock('../opencv.js', () => ({
   waitForOpencv: () => Promise.resolve(),
@@ -15,6 +16,7 @@ vi.mock('../detect/worker-client.js', () => ({
   startDetectWorker: (...args) => startDetectWorker(...args),
   locateTable: (...args) => locateTable(...args),
   recognize: (...args) => recognize(...args),
+  cancelDetectWork: (...args) => cancelDetectWork(...args),
 }))
 
 vi.mock('../camera.js', () => ({
@@ -144,6 +146,7 @@ describe('CaptureView interrupt', () => {
     locateTable.mockReset()
     locateTable.mockReturnValue(TABLE_SIDES)
     recognize.mockReset()
+    cancelDetectWork.mockReset()
     openCamera.mockReset()
     openCamera.mockResolvedValue(fakeStream())
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -180,6 +183,7 @@ describe('CaptureView interrupt', () => {
 
     await wrapper.get('.back').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
     finishWorker()
     await flushPromises()
@@ -236,6 +240,7 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -251,6 +256,7 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -509,6 +515,7 @@ describe('CaptureView camera', () => {
     locateTable.mockReset()
     locateTable.mockReturnValue(TABLE_SIDES)
     recognize.mockReset()
+    cancelDetectWork.mockReset()
     openCamera.mockReset()
     openCamera.mockResolvedValue(fakeStream())
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -567,6 +574,7 @@ describe('CaptureView camera', () => {
 
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
     expect(wrapper.emitted('back')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -638,6 +646,7 @@ describe('CaptureView camera', () => {
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 

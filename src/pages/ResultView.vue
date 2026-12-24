@@ -26,7 +26,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { solveAlignedPose } from '../render/pose.js'
@@ -34,6 +34,7 @@ import { poseTransform } from '../render/table-view.js'
 
 const props = defineProps({
   shot: { type: Object, required: true },
+  reveal: { type: Boolean, default: true },
 })
 const emit = defineEmits(['back', 'ready'])
 
@@ -117,10 +118,30 @@ function start(canvas, photoCanvas, scanLine, shot) {
     dragged = true
   })
 
-  const started = performance.now()
+  let started = props.reveal ? performance.now() : 0
+  let revealed = props.reveal
   let settled = false
+  let looping = false
+  const tick = (now) => {
+    if (!alive) return
+    frameId = requestAnimationFrame(tick)
+    paint(now)
+  }
+  const startLoop = () => {
+    if (looping || !alive) return
+    looping = true
+    frameId = requestAnimationFrame(tick)
+  }
+  const stopReveal = watch(() => props.reveal, (reveal) => {
+    if (!reveal || revealed) return
+    revealed = true
+    started = performance.now()
+    paint(started)
+    startLoop()
+  })
 
   const stop = () => {
+    stopReveal()
     controls.dispose()
     disposeObject(tableScene)
     renderer.dispose()
@@ -129,7 +150,7 @@ function start(canvas, photoCanvas, scanLine, shot) {
   const paint = (now) => {
     const frame = resize(renderer)
     if (!frame) return
-    const elapsed = now - started
+    const elapsed = revealed ? now - started : 0
     const scanStart = HOLD_MS
     const scanEnd = HOLD_MS + SCAN_MS
     const scanRaw = elapsed <= scanStart ? 0 : Math.min(1, (elapsed - scanStart) / SCAN_MS)
@@ -187,12 +208,7 @@ function start(canvas, photoCanvas, scanLine, shot) {
   }
   cleanup = stop
   paint(performance.now())
-  const tick = (now) => {
-    if (!alive) return
-    frameId = requestAnimationFrame(tick)
-    paint(now)
-  }
-  frameId = requestAnimationFrame(tick)
+  if (revealed) startLoop()
 }
 
 function alignCamera(result) {

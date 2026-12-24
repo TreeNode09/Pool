@@ -72,7 +72,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { cameraErrorText, openCamera } from '../camera.js'
-import { locateTable, recognize, startDetectWorker } from '../detect/worker-client.js'
+import { cancelDetectWork, locateTable, recognize, startDetectWorker } from '../detect/worker-client.js'
 import { isBallDetecting, resolveBackAction } from '../capture-nav.js'
 
 const props = defineProps({
@@ -80,8 +80,9 @@ const props = defineProps({
   photo: { type: Object, default: null },
   handoff: { type: Boolean, default: false },
   debug: { type: Boolean, default: false },
+  resultReady: { type: Boolean, default: true },
 })
-const emit = defineEmits(['back', 'result', 'cancel'])
+const emit = defineEmits(['back', 'result', 'cancel', 'settled'])
 
 const TARGET_RATIO = 3 / 4
 
@@ -146,6 +147,8 @@ const EXPAND_MS = 150
 const COLLAPSE_MS = 450
 let noticeTimer = 0
 let snapToken = 0
+let finishResultWait = null
+let revealTimer = 0
 
 watch(() => props.handoff, (handoff, wasHandoff) => {
   if (wasHandoff && !handoff && isBallDetecting(phase.value)) cancelDetect(false)
@@ -186,8 +189,11 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(overlayFrame)
   overlayObserver?.disconnect()
   clearNoticeTimer()
+  window.clearTimeout(revealTimer)
+  revealTimer = 0
   snapToken += 1
   resetCoreMotion()
+  cancelDetectWork()
   stopCamera()
 })
 
@@ -478,15 +484,34 @@ function onBack() {
     return
   }
   if (action.type === 'leave') {
+    cancelDetectWork()
     emit('back')
     return
   }
   retake()
 }
 
+function waitForResultReady(token) {
+  if (props.resultReady || token !== shotToken) return Promise.resolve()
+  return new Promise((resolve) => {
+    const stop = watch(() => props.resultReady, (ready) => {
+      if (!ready) return
+      stop()
+      finishResultWait = null
+      resolve()
+    })
+    finishResultWait = () => {
+      stop()
+      finishResultWait = null
+      resolve()
+    }
+  })
+}
+
 function cancelDetect(closeResult = true) {
   shotToken += 1
   motionToken += 1
+  cancelDetectWork()
   snapButton.value = true
   resetCoreMotion()
   clearCoreStyle()
@@ -494,6 +519,9 @@ function cancelDetect(closeResult = true) {
   buttonSettled.value = false
   errorText.value = ''
   if (closeResult && props.handoff) emit('cancel')
+  window.clearTimeout(revealTimer)
+  revealTimer = 0
+  finishResultWait?.()
   releaseSnapAfterPaint()
 }
 
@@ -599,7 +627,7 @@ async function findTable(token) {
     clearCoreStyle()
     phase.value = 'review'
   } catch (error) {
-    if (!alive || token !== shotToken) return
+    if (!alive || token !== shotToken || error?.cancelled) return
     console.error(error)
     failShot(token, error instanceof Error ? error.message : '台面检测失败')
   }
@@ -613,16 +641,18 @@ async function confirmTable() {
   errorText.value = ''
   await nextTick()
   if (!alive || token !== shotToken) return
-  await playCoreMotion([
-    { width: '82%', height: '82%', backgroundColor: '#ffffff' },
-    { width: '28%', height: '28%', backgroundColor: '#ffffff' },
-  ], START_MS)
-  if (!alive || token !== shotToken) return
   try {
     timingMarks.value = []
-    const result = await recognize(shotCanvas, undefined, tableSides, props.debug ? (marks) => {
+    const pending = recognize(shotCanvas, undefined, tableSides, props.debug ? (marks) => {
       timingMarks.value = marks
     } : undefined)
+    pending.catch(() => {})
+    await playCoreMotion([
+      { width: '82%', height: '82%', backgroundColor: '#ffffff' },
+      { width: '28%', height: '28%', backgroundColor: '#ffffff' },
+    ], START_MS)
+    if (!alive || token !== shotToken) return
+    const result = await pending
     if (!alive || token !== shotToken) return
     if (!result.ok) {
       failBallDetect(token, result.message)
@@ -630,45 +660,61 @@ async function confirmTable() {
     }
     buttonSettled.value = false
     emit('result', { canvas: shotCanvas, result, frame: frameQuad() })
+    await waitForResultReady(token)
+    if (!alive || token !== shotToken) return
+    await nextPaint()
+    if (!alive || token !== shotToken) return
+    holdCoreStyle({
+      width: '112%',
+      height: '112%',
+      transform: 'scale(0.25)',
+      backgroundColor: '#ffffff',
+    })
     phase.value = 'finishing'
     await nextTick()
     if (!alive || token !== shotToken) return
-    await tweenCore({
-      fromSize: 28,
-      toSize: 112,
-      fromColor: [255, 255, 255],
-      toColor: [84, 197, 39],
-      duration: EXPAND_MS,
-      ease: easeInOut,
-    })
+    window.clearTimeout(revealTimer)
+    revealTimer = window.setTimeout(() => {
+      revealTimer = 0
+      if (!alive || token !== shotToken) return
+      emit('settled')
+    }, EXPAND_MS)
+    await Promise.all([
+      playCoreMotion([
+        { transform: 'scale(0.25)' },
+        { transform: 'scale(1)' },
+      ], EXPAND_MS, 'ease-in-out'),
+      playCoreMotion([
+        { backgroundColor: '#ffffff' },
+        { backgroundColor: '#54C527' },
+      ], EXPAND_MS, 'ease-in-out', false),
+    ])
     if (!alive || token !== shotToken) return
+    holdCoreStyle({ transform: 'scale(1)', backgroundColor: '#54C527' })
     phase.value = 'collapsing'
     await nextTick()
     if (!alive || token !== shotToken) return
-    await tweenCore({
-      fromSize: 112,
-      toSize: 0,
-      fromColor: [84, 197, 39],
-      toColor: [84, 197, 39],
-      duration: COLLAPSE_MS,
-      ease: easeIn,
-    })
+    await playCoreMotion([
+      { transform: 'scale(1)', backgroundColor: '#54C527' },
+      { transform: 'scale(0)', backgroundColor: '#54C527' },
+    ], COLLAPSE_MS, 'ease-in')
     if (!alive || token !== shotToken) return
     buttonSettled.value = true
     phase.value = 'review'
     resetCoreMotion()
     clearCoreStyle()
+    emit('settled')
   } catch (error) {
-    if (!alive || token !== shotToken) return
+    if (!alive || token !== shotToken || error?.cancelled) return
     console.error(error)
     failBallDetect(token, '识别失败')
   }
 }
 
-function playCoreMotion(frames, duration, easing = 'ease-in-out') {
+function playCoreMotion(frames, duration, easing = 'ease-in-out', reset = true) {
   const core = shutterCoreEl.value
   if (!core) return Promise.resolve()
-  resetCoreMotion()
+  if (reset) resetCoreMotion()
   const animation = core.animate(frames, {
     duration,
     easing,
@@ -695,47 +741,14 @@ function clearCoreStyle() {
   core.style.width = ''
   core.style.height = ''
   core.style.backgroundColor = ''
+  core.style.transform = ''
 }
 
-function tweenCore({ fromSize, toSize, fromColor, toColor, duration, ease }) {
+function holdCoreStyle(style) {
   const core = shutterCoreEl.value
-  if (!core) return Promise.resolve()
-  core.style.width = `${fromSize}%`
-  core.style.height = `${fromSize}%`
-  core.style.backgroundColor = mixColor(fromColor, toColor, 0)
+  if (!core) return
+  Object.assign(core.style, style)
   resetCoreMotion()
-  const token = motionToken
-  return new Promise((resolve) => {
-    const started = performance.now()
-    const step = (now) => {
-      if (token !== motionToken) {
-        resolve()
-        return
-      }
-      const amount = Math.min(1, (now - started) / duration)
-      const eased = ease(amount)
-      const size = fromSize + (toSize - fromSize) * eased
-      core.style.width = `${size}%`
-      core.style.height = `${size}%`
-      core.style.backgroundColor = mixColor(fromColor, toColor, eased)
-      if (amount < 1) requestAnimationFrame(step)
-      else resolve()
-    }
-    requestAnimationFrame(step)
-  })
-}
-
-function mixColor(from, to, amount) {
-  const channel = (index) => Math.round(from[index] + (to[index] - from[index]) * amount)
-  return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`
-}
-
-function easeInOut(amount) {
-  return amount < 0.5 ? 2 * amount * amount : 1 - ((-2 * amount + 2) ** 2) / 2
-}
-
-function easeIn(amount) {
-  return amount * amount * amount
 }
 
 function failShot(token, message) {
@@ -802,6 +815,7 @@ function showStill(source) {
 
 function retake() {
   shotToken += 1
+  cancelDetectWork()
   shotCanvas = null
   tableSides = null
   frozen.value = false
@@ -1089,6 +1103,7 @@ function stopStream(target) {
   height: 82%;
   border-radius: 50%;
   background: var(--white);
+  transform-origin: center;
   transition: background-color 180ms ease-in-out, width 180ms ease-in-out, height 180ms ease-in-out;
 }
 
@@ -1104,17 +1119,23 @@ function stopStream(target) {
   animation: none;
 }
 
-.shutter[data-mode='finishing'] .shutter-core {
-  width: 28%;
-  height: 28%;
-  background: var(--white);
+.shutter[data-mode='finishing'] .shutter-core,
+.shutter[data-mode='collapsing'] .shutter-core {
+  width: 112%;
+  height: 112%;
   transition: none;
   animation: none;
+  will-change: transform;
+}
+
+.shutter[data-mode='finishing'] .shutter-core {
+  background: var(--white);
+  transform: scale(0.25);
 }
 
 .shutter[data-mode='collapsing'] .shutter-core {
-  transition: none;
-  animation: none;
+  background: var(--main);
+  transform: scale(1);
 }
 
 .shutter[data-mode='unavailable'] .shutter-core {

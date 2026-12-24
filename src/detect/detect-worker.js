@@ -4,9 +4,21 @@ import { SNOOKER } from './game.js'
 
 const base = import.meta.env.BASE_URL
 let ready = null
+let epoch = 0
+let queue = Promise.resolve()
 
-self.onmessage = async (event) => {
+self.onmessage = (event) => {
   const message = event.data
+  if (message.type === 'cancel') {
+    epoch += 1
+    return
+  }
+  queue = queue.then(() => dispatch(message)).catch(() => {})
+}
+
+async function dispatch(message) {
+  const jobEpoch = epoch
+  const cancelled = () => epoch !== jobEpoch
   try {
     if (message.type === 'init') {
       await ensureReady()
@@ -14,8 +26,16 @@ self.onmessage = async (event) => {
       return
     }
     await ensureReady()
+    if (cancelled()) {
+      self.postMessage({ id: message.id, type: 'cancelled' })
+      return
+    }
     if (message.type === 'locate') {
-      const sides = locateTable(pixels(message))
+      const sides = locateTable(pixels(message), cancelled)
+      if (cancelled()) {
+        self.postMessage({ id: message.id, type: 'cancelled' })
+        return
+      }
       self.postMessage({ id: message.id, type: 'result', result: sides })
       return
     }
@@ -27,12 +47,21 @@ self.onmessage = async (event) => {
         message.debug
           ? (marks) => self.postMessage({ id: message.id, type: 'timing', marks })
           : undefined,
+        cancelled,
       )
+      if (cancelled()) {
+        self.postMessage({ id: message.id, type: 'cancelled' })
+        return
+      }
       self.postMessage({ id: message.id, type: 'result', result })
       return
     }
     throw new Error('未知的识别任务')
   } catch (error) {
+    if (cancelled() || error?.cancelled) {
+      self.postMessage({ id: message.id, type: 'cancelled' })
+      return
+    }
     self.postMessage({
       id: message.id,
       type: 'error',

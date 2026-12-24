@@ -23,6 +23,10 @@ export async function recognize(canvas, _profile, quadrilateral, onTiming) {
   return request('recognize', canvas, { quadrilateral, debug: typeof onTiming === 'function' }, onTiming)
 }
 
+export function cancelDetectWork() {
+  worker?.postMessage({ type: 'cancel' })
+}
+
 async function boot() {
   worker = new Worker(new URL('./detect-worker.js', import.meta.url), { type: 'module' })
   worker.onmessage = (event) => {
@@ -34,6 +38,12 @@ async function boot() {
       return
     }
     pending.delete(message.id)
+    if (message.type === 'cancelled') {
+      const error = new Error('识别已取消')
+      error.cancelled = true
+      task.reject(error)
+      return
+    }
     if (message.type === 'error') task.reject(new Error(message.message))
     else task.resolve(message.result)
   }

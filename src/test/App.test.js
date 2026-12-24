@@ -14,6 +14,7 @@ vi.mock('../detect/worker-client.js', () => ({
   startDetectWorker: () => Promise.resolve(),
   locateTable: (...args) => locateTable(...args),
   recognize: (...args) => recognize(...args),
+  cancelDetectWork: () => {},
 }))
 
 vi.mock('../camera.js', () => ({
