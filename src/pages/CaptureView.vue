@@ -30,7 +30,16 @@
           ></video>
           <canvas v-show="frozen" ref="stillEl" class="preview still" :class="{ contain: photo }"></canvas>
           <div ref="dimEl" class="dim"></div>
-          <canvas ref="overlayEl" class="overlay"></canvas>
+          <canvas
+            ref="overlayEl"
+            class="overlay"
+            :class="{ editable: boxEditable }"
+            @pointerdown="onOverlayPointerDown"
+            @pointermove="onOverlayPointerMove"
+            @pointerup="onOverlayPointerUp"
+            @pointercancel="onOverlayPointerUp"
+          ></canvas>
+          <canvas v-show="magnifierVisible" ref="magnifierEl" class="magnifier"></canvas>
           <div v-if="flashKey" :key="flashKey" class="flash"></div>
           <p v-if="errorText" class="notice">{{ errorText }}</p>
         </div>
@@ -45,10 +54,31 @@
 
       <footer class="bottom">
         <button
+          v-if="albumVisible"
+          type="button"
+          class="album"
+          aria-label="相册"
+          :disabled="!albumEnabled"
+          @click="pickAlbum"
+        >
+          <img :src="albumIcon" alt="" />
+        </button>
+        <button
+          v-if="restoreVisible"
+          type="button"
+          class="restore"
+          aria-label="复原"
+          :disabled="!restoreEnabled"
+          @click="restoreTable"
+        >
+          <img :src="refreshIcon" alt="" />
+        </button>
+        <input ref="fileEl" class="file" type="file" accept="image/*" @change="onAlbumFile" />
+        <button
           ref="shutterEl"
           type="button"
           class="shutter"
-          :class="{ snap: snapButton }"
+          :class="{ snap: snapButton, invalid: boxInvalid && phase === 'review' }"
           :data-mode="shutterMode"
           :aria-label="buttonLabel"
           :disabled="!buttonEnabled"
@@ -72,17 +102,25 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { cameraErrorText, openCamera } from '../camera.js'
-import { waitForOpencv } from '../opencv.js'
-import { locateTable, recognize } from '../detect/recognize.js'
+import { cancelDetectWork, locateTable, recognize, startDetectWorker } from '../detect/worker-client.js'
 import { isBallDetecting, resolveBackAction } from '../capture-nav.js'
+import {
+  clampPoint,
+  cornersFromSides,
+  isConvexQuad,
+  moveCorner,
+  settleCorners,
+  sidesFromCorners,
+} from '../detect/quad-edit.js'
 
 const props = defineProps({
   stream: { type: Object, default: null },
   photo: { type: Object, default: null },
   handoff: { type: Boolean, default: false },
   debug: { type: Boolean, default: false },
+  resultReady: { type: Boolean, default: true },
 })
-const emit = defineEmits(['back', 'result', 'cancel'])
+const emit = defineEmits(['back', 'photo', 'result', 'cancel', 'settled'])
 
 const TARGET_RATIO = 3 / 4
 
@@ -90,8 +128,11 @@ const videoEl = ref(null)
 const stillEl = ref(null)
 const dimEl = ref(null)
 const overlayEl = ref(null)
+const magnifierEl = ref(null)
 const shutterEl = ref(null)
 const shutterCoreEl = ref(null)
+const fileEl = ref(null)
+const picking = ref(false)
 const ready = ref(false)
 const buttonSettled = ref(false)
 const snapButton = ref(false)
@@ -101,12 +142,18 @@ const frozen = ref(false)
 const phase = ref(props.photo ? 'finding' : 'live')
 const detectedSides = ref(null)
 const timingMarks = ref([])
+const boxInvalid = ref(false)
+const magnifierVisible = ref(false)
 const EDGE_COLOR = '#fff'
+const INVALID_COLOR = '#ff4d4d'
+const HANDLE_RADIUS = 28
 
 const buttonEnabled = computed(() => {
-  if (phase.value === 'review' || phase.value === 'failed') return true
+  if (phase.value === 'review') return !boxInvalid.value
+  if (phase.value === 'failed') return true
   return phase.value === 'live' && ready.value && !errorText.value
 })
+const boxEditable = computed(() => phase.value === 'review' && !props.handoff)
 const shutterMode = computed(() => {
   if (phase.value === 'finishing' || phase.value === 'collapsing') return phase.value
   if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'finding'
@@ -122,6 +169,12 @@ const buttonLabel = computed(() => {
   if (phase.value === 'failed') return tableSides || props.photo ? '重试' : '重拍'
   return '拍照'
 })
+const albumVisible = computed(() => phase.value === 'live' && !props.photo)
+const albumEnabled = computed(() => albumVisible.value && !props.handoff && !picking.value)
+const restoreVisible = computed(() => phase.value === 'review')
+const restoreEnabled = computed(() => restoreVisible.value && !props.handoff)
+const albumIcon = `${import.meta.env.BASE_URL}icons/album.svg`
+const refreshIcon = `${import.meta.env.BASE_URL}icons/refresh.svg`
 
 let stream = null
 let cameraToken = 0
@@ -133,6 +186,10 @@ let shotToken = 0
 let motionToken = 0
 let shotCanvas = null
 let tableSides = null
+let originalSides = null
+let dragCorner = -1
+let dragMoved = false
+let dragOrigin = null
 let presence = 0
 let presenceFrom = 0
 let presenceTo = 0
@@ -147,6 +204,8 @@ const EXPAND_MS = 150
 const COLLAPSE_MS = 450
 let noticeTimer = 0
 let snapToken = 0
+let finishResultWait = null
+let revealTimer = 0
 
 watch(() => props.handoff, (handoff, wasHandoff) => {
   if (wasHandoff && !handoff && isBallDetecting(phase.value)) cancelDetect(false)
@@ -187,8 +246,11 @@ onBeforeUnmount(() => {
   cancelAnimationFrame(overlayFrame)
   overlayObserver?.disconnect()
   clearNoticeTimer()
+  window.clearTimeout(revealTimer)
+  revealTimer = 0
   snapToken += 1
   resetCoreMotion()
+  cancelDetectWork()
   stopCamera()
 })
 
@@ -359,12 +421,12 @@ function drawSides(canvas, sides, time) {
     if (!sides?.length) shownSides = null
     return
   }
-  const corners = quadCorners(shownSides)
+  const corners = shownSides.map((side) => side.start)
   const shortSide = Math.min(canvas.width, canvas.height)
   ctx.save()
   ctx.fillStyle = `rgba(0, 0, 0, ${presence * DIM_AMOUNT})`
   ctx.fillRect(0, 0, canvas.width, canvas.height)
-  if (corners) {
+  if (corners.length === 4) {
     ctx.globalCompositeOperation = 'destination-out'
     ctx.fillStyle = '#000'
     traceQuad(ctx, corners)
@@ -374,7 +436,7 @@ function drawSides(canvas, sides, time) {
   ctx.globalAlpha = presence
   ctx.lineJoin = 'round'
   ctx.lineCap = 'round'
-  ctx.strokeStyle = EDGE_COLOR
+  ctx.strokeStyle = boxInvalid.value ? INVALID_COLOR : EDGE_COLOR
   ctx.lineWidth = Math.max(2, shortSide * 0.004)
   for (const side of shownSides) {
     ctx.beginPath()
@@ -382,7 +444,24 @@ function drawSides(canvas, sides, time) {
     ctx.lineTo(side.end[0], side.end[1])
     ctx.stroke()
   }
-  if (corners) drawCornerMarks(ctx, corners, shortSide, 1 - presence)
+  if (boxEditable.value && dragCorner < 0 && detectedSides.value?.length) {
+    drawHandles(ctx, canvas, detectedSides.value)
+  }
+  ctx.restore()
+}
+
+function drawHandles(ctx, canvas, sides) {
+  const radius = Math.max(8, Math.min(canvas.width, canvas.height) * 0.014)
+  ctx.save()
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
+  ctx.shadowBlur = Math.max(6, radius * 0.7)
+  ctx.shadowOffsetY = Math.max(1, radius * 0.15)
+  ctx.fillStyle = EDGE_COLOR
+  for (const side of sides) {
+    ctx.beginPath()
+    ctx.arc(side.start[0], side.start[1], radius, 0, Math.PI * 2)
+    ctx.fill()
+  }
   ctx.restore()
 }
 
@@ -420,52 +499,197 @@ function traceQuad(ctx, corners) {
   ctx.closePath()
 }
 
-function quadCorners(sides) {
-  const unique = []
-  for (const side of sides) {
-    for (const point of [side.start, side.end]) {
-      const seen = unique.some((item) => Math.hypot(item[0] - point[0], item[1] - point[1]) < 2)
-      if (!seen) unique.push(point)
+function overlayPoint(event) {
+  const overlay = overlayEl.value
+  if (!overlay) return null
+  const rect = overlay.getBoundingClientRect()
+  if (rect.width < 1 || rect.height < 1) return null
+  return {
+    x: (event.clientX - rect.left) * (overlay.width / rect.width),
+    y: (event.clientY - rect.top) * (overlay.height / rect.height),
+    cssX: event.clientX - rect.left,
+    cssY: event.clientY - rect.top,
+  }
+}
+
+function imageFromOverlay(point) {
+  const overlay = overlayEl.value
+  if (!overlay || !shotCanvas || !point) return null
+  let scaleX = overlay.width / shotCanvas.width
+  let scaleY = overlay.height / shotCanvas.height
+  let offsetX = 0
+  let offsetY = 0
+  if (props.photo) {
+    const rect = containedRect(shotCanvas.width, shotCanvas.height, overlay.width, overlay.height)
+    scaleX = rect.width / shotCanvas.width
+    scaleY = rect.height / shotCanvas.height
+    offsetX = rect.x
+    offsetY = rect.y
+  }
+  return clampPoint([
+    (point.x - offsetX) / scaleX,
+    (point.y - offsetY) / scaleY,
+  ], shotCanvas.width, shotCanvas.height)
+}
+
+function hitCorner(point) {
+  if (!detectedSides.value?.length || !point) return -1
+  const overlay = overlayEl.value
+  const scale = overlay && overlay.clientWidth > 0 ? overlay.width / overlay.clientWidth : 1
+  const limit = HANDLE_RADIUS * scale
+  let best = -1
+  let bestDistance = limit
+  detectedSides.value.forEach((side, index) => {
+    const distance = Math.hypot(side.start[0] - point.x, side.start[1] - point.y)
+    if (distance <= bestDistance) {
+      best = index
+      bestDistance = distance
     }
-  }
-  if (unique.length !== 4) return null
-  const cx = unique.reduce((sum, point) => sum + point[0], 0) / 4
-  const cy = unique.reduce((sum, point) => sum + point[1], 0) / 4
-  unique.sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx))
-  return unique
+  })
+  return best
 }
 
-function drawCornerMarks(ctx, corners, shortSide, move) {
-  const cx = corners.reduce((sum, point) => sum + point[0], 0) / 4
-  const cy = corners.reduce((sum, point) => sum + point[1], 0) / 4
-  ctx.lineWidth = Math.max(4, shortSide * 0.012)
-  for (let index = 0; index < corners.length; index += 1) {
-    const corner = corners[index]
-    const previous = corners[(index + 3) % corners.length]
-    const next = corners[(index + 1) % corners.length]
-    const ox = corner[0] - cx
-    const oy = corner[1] - cy
-    const span = Math.hypot(ox, oy) || 1
-    const rest = shortSide * 0.028
-    const travel = rest + move * shortSide * 0.05
-    const x = corner[0] + (ox / span) * travel
-    const y = corner[1] + (oy / span) * travel
-    const arm = Math.min(span * 0.28, shortSide * 0.07)
-    const towardPrevious = unit(corner, previous)
-    const towardNext = unit(corner, next)
-    ctx.beginPath()
-    ctx.moveTo(x + towardPrevious.x * arm, y + towardPrevious.y * arm)
-    ctx.lineTo(x, y)
-    ctx.lineTo(x + towardNext.x * arm, y + towardNext.y * arm)
-    ctx.stroke()
-  }
+function refreshBoxValidity() {
+  boxInvalid.value = !tableSides || !isConvexQuad(cornersFromSides(tableSides))
 }
 
-function unit(from, to) {
-  const x = to[0] - from[0]
-  const y = to[1] - from[1]
-  const length = Math.hypot(x, y) || 1
-  return { x: x / length, y: y / length }
+function cloneSides(sides) {
+  return sides.map((side) => ({
+    start: [side.start[0], side.start[1]],
+    end: [side.end[0], side.end[1]],
+    kind: side.kind,
+  }))
+}
+
+function applyCorners(corners) {
+  tableSides = sidesFromCorners(corners, tableSides)
+  refreshBoxValidity()
+  projectTable()
+}
+
+function restoreTable() {
+  if (!restoreEnabled.value || !originalSides) return
+  dragCorner = -1
+  dragMoved = false
+  dragOrigin = null
+  magnifierVisible.value = false
+  tableSides = cloneSides(originalSides)
+  refreshBoxValidity()
+  projectTable()
+}
+
+function onOverlayPointerDown(event) {
+  if (!boxEditable.value || !tableSides) return
+  const point = overlayPoint(event)
+  const index = hitCorner(point)
+  if (index < 0) return
+  const imagePoint = imageFromOverlay(point)
+  const corner = cornersFromSides(tableSides)[index]
+  if (!imagePoint || !corner) return
+  dragCorner = index
+  dragMoved = false
+  dragOrigin = {
+    pointer: imagePoint,
+    corner: [corner[0], corner[1]],
+    cssX: point.cssX,
+    cssY: point.cssY,
+  }
+  overlayEl.value?.setPointerCapture?.(event.pointerId)
+}
+
+function onOverlayPointerMove(event) {
+  if (dragCorner < 0) return
+  updateDrag(overlayPoint(event))
+}
+
+function onOverlayPointerUp(event) {
+  if (dragCorner < 0) return
+  if (dragMoved) {
+    updateDrag(overlayPoint(event))
+    applyCorners(settleCorners(cornersFromSides(tableSides)))
+  }
+  dragCorner = -1
+  dragMoved = false
+  dragOrigin = null
+  magnifierVisible.value = false
+  overlayEl.value?.releasePointerCapture?.(event.pointerId)
+}
+
+function updateDrag(point) {
+  const imagePoint = imageFromOverlay(point)
+  if (!imagePoint || !point || dragCorner < 0 || !tableSides || !dragOrigin) return
+  if (!dragMoved) {
+    const travel = Math.hypot(point.cssX - dragOrigin.cssX, point.cssY - dragOrigin.cssY)
+    if (travel < 3) return
+    dragMoved = true
+    magnifierVisible.value = true
+  }
+  const next = clampPoint([
+    dragOrigin.corner[0] + (imagePoint[0] - dragOrigin.pointer[0]),
+    dragOrigin.corner[1] + (imagePoint[1] - dragOrigin.pointer[1]),
+  ], shotCanvas.width, shotCanvas.height)
+  tableSides = moveCorner(tableSides, dragCorner, next)
+  refreshBoxValidity()
+  projectTable()
+  paintMagnifier(next, point)
+}
+
+function paintMagnifier(imagePoint, overlayPointValue) {
+  const canvas = magnifierEl.value
+  const frame = overlayEl.value?.parentElement
+  if (!canvas || !shotCanvas || !frame || !overlayPointValue) return
+  const size = 112
+  const zoom = 2.2
+  canvas.width = size
+  canvas.height = size
+  const left = Math.min(frame.clientWidth - size - 8, Math.max(8, overlayPointValue.cssX - size / 2))
+  const top = Math.max(8, overlayPointValue.cssY - size - 28)
+  canvas.style.left = `${left}px`
+  canvas.style.top = `${top}px`
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  ctx.clearRect(0, 0, size, size)
+  ctx.save()
+  ctx.beginPath()
+  ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2)
+  ctx.clip()
+  const source = size / zoom
+  ctx.drawImage(
+    shotCanvas,
+    imagePoint[0] - source / 2,
+    imagePoint[1] - source / 2,
+    source,
+    source,
+    0,
+    0,
+    size,
+    size,
+  )
+  drawMagnifierFrame(ctx, imagePoint, size, zoom)
+  ctx.restore()
+  ctx.beginPath()
+  ctx.arc(size / 2, size / 2, size / 2 - 2, 0, Math.PI * 2)
+  ctx.strokeStyle = '#fff'
+  ctx.lineWidth = 3
+  ctx.stroke()
+}
+
+function drawMagnifierFrame(ctx, imagePoint, size, zoom) {
+  if (!tableSides?.length) return
+  ctx.strokeStyle = boxInvalid.value ? INVALID_COLOR : EDGE_COLOR
+  ctx.lineWidth = 2
+  ctx.lineJoin = 'round'
+  ctx.lineCap = 'round'
+  ctx.beginPath()
+  tableSides.forEach((side, index) => {
+    const startX = size / 2 + (side.start[0] - imagePoint[0]) * zoom
+    const startY = size / 2 + (side.start[1] - imagePoint[1]) * zoom
+    const endX = size / 2 + (side.end[0] - imagePoint[0]) * zoom
+    const endY = size / 2 + (side.end[1] - imagePoint[1]) * zoom
+    if (index === 0) ctx.moveTo(startX, startY)
+    ctx.lineTo(endX, endY)
+  })
+  ctx.stroke()
 }
 
 function onBack() {
@@ -479,15 +703,34 @@ function onBack() {
     return
   }
   if (action.type === 'leave') {
+    cancelDetectWork()
     emit('back')
     return
   }
   retake()
 }
 
+function waitForResultReady(token) {
+  if (props.resultReady || token !== shotToken) return Promise.resolve()
+  return new Promise((resolve) => {
+    const stop = watch(() => props.resultReady, (ready) => {
+      if (!ready) return
+      stop()
+      finishResultWait = null
+      resolve()
+    })
+    finishResultWait = () => {
+      stop()
+      finishResultWait = null
+      resolve()
+    }
+  })
+}
+
 function cancelDetect(closeResult = true) {
   shotToken += 1
   motionToken += 1
+  cancelDetectWork()
   snapButton.value = true
   resetCoreMotion()
   clearCoreStyle()
@@ -495,6 +738,9 @@ function cancelDetect(closeResult = true) {
   buttonSettled.value = false
   errorText.value = ''
   if (closeResult && props.handoff) emit('cancel')
+  window.clearTimeout(revealTimer)
+  revealTimer = 0
+  finishResultWait?.()
   releaseSnapAfterPaint()
 }
 
@@ -510,6 +756,42 @@ function releaseSnapAfterPaint() {
       })
     })
   })
+}
+
+function pickAlbum() {
+  if (!albumEnabled.value) return
+  fileEl.value?.click()
+}
+
+function onAlbumFile(event) {
+  const input = event.target
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || picking.value) return
+  picking.value = true
+  errorText.value = ''
+  const url = URL.createObjectURL(file)
+  const image = new Image()
+  image.onload = () => {
+    picking.value = false
+    if (!alive) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    if (!image.naturalWidth || !image.naturalHeight) {
+      URL.revokeObjectURL(url)
+      errorText.value = '无法读取图片'
+      return
+    }
+    emit('photo', { image, url })
+  }
+  image.onerror = () => {
+    picking.value = false
+    URL.revokeObjectURL(url)
+    if (!alive) return
+    errorText.value = '无法读取图片'
+  }
+  image.src = url
 }
 
 function onShutter() {
@@ -541,7 +823,9 @@ async function preparePhoto() {
   const token = ++shotToken
   shotCanvas = canvas
   tableSides = null
+  originalSides = null
   detectedSides.value = null
+  boxInvalid.value = false
   frozen.value = true
   phase.value = 'finding'
   errorText.value = ''
@@ -565,7 +849,9 @@ async function capture() {
   const token = ++shotToken
   shotCanvas = canvas
   tableSides = null
+  originalSides = null
   detectedSides.value = null
+  boxInvalid.value = false
   frozen.value = true
   phase.value = 'finding'
   errorText.value = ''
@@ -578,29 +864,33 @@ async function capture() {
 async function findTable(token) {
   await nextPaint()
   if (!alive || token !== shotToken || !shotCanvas) return
-  await playCoreMotion([
-    { width: '82%', height: '82%', backgroundColor: '#ffffff' },
-    { width: '76%', height: '76%', backgroundColor: '#ffffff' },
-  ], FIND_MS)
-  if (!alive || token !== shotToken || !shotCanvas) return
+  if (!props.photo) {
+    await playCoreMotion([
+      { width: '82%', height: '82%', backgroundColor: '#ffffff' },
+      { width: '76%', height: '76%', backgroundColor: '#ffffff' },
+    ], FIND_MS)
+    if (!alive || token !== shotToken || !shotCanvas) return
+  }
   try {
-    await waitForOpencv()
+    await startDetectWorker()
     if (!alive || token !== shotToken) return
     await waitForOverlay()
     if (!alive || token !== shotToken) return
-    const sides = locateTable(shotCanvas)
+    const sides = await locateTable(shotCanvas)
     if (!alive || token !== shotToken) return
     if (!sides) {
       failShot(token, '没有找到台面')
       return
     }
-    tableSides = sides
+    tableSides = cloneSides(sides)
+    originalSides = cloneSides(sides)
+    refreshBoxValidity()
     projectTable()
     resetCoreMotion()
     clearCoreStyle()
     phase.value = 'review'
   } catch (error) {
-    if (!alive || token !== shotToken) return
+    if (!alive || token !== shotToken || error?.cancelled) return
     console.error(error)
     failShot(token, error instanceof Error ? error.message : '台面检测失败')
   }
@@ -608,22 +898,25 @@ async function findTable(token) {
 
 async function confirmTable() {
   if ((phase.value !== 'review' && phase.value !== 'failed') || !shotCanvas || !tableSides) return
+  if (phase.value === 'review' && boxInvalid.value) return
   const token = shotToken
   phase.value = 'working'
   buttonSettled.value = false
   errorText.value = ''
   await nextTick()
   if (!alive || token !== shotToken) return
-  await playCoreMotion([
-    { width: '82%', height: '82%', backgroundColor: '#ffffff' },
-    { width: '28%', height: '28%', backgroundColor: '#ffffff' },
-  ], START_MS)
-  if (!alive || token !== shotToken) return
   try {
     timingMarks.value = []
-    const result = await recognize(shotCanvas, undefined, tableSides, props.debug ? (marks) => {
+    const pending = recognize(shotCanvas, undefined, tableSides, props.debug ? (marks) => {
       timingMarks.value = marks
     } : undefined)
+    pending.catch(() => {})
+    await playCoreMotion([
+      { width: '82%', height: '82%', backgroundColor: '#ffffff' },
+      { width: '28%', height: '28%', backgroundColor: '#ffffff' },
+    ], START_MS)
+    if (!alive || token !== shotToken) return
+    const result = await pending
     if (!alive || token !== shotToken) return
     if (!result.ok) {
       failBallDetect(token, result.message)
@@ -631,45 +924,61 @@ async function confirmTable() {
     }
     buttonSettled.value = false
     emit('result', { canvas: shotCanvas, result, frame: frameQuad() })
+    await waitForResultReady(token)
+    if (!alive || token !== shotToken) return
+    await nextPaint()
+    if (!alive || token !== shotToken) return
+    holdCoreStyle({
+      width: '112%',
+      height: '112%',
+      transform: 'scale(0.25)',
+      backgroundColor: '#ffffff',
+    })
     phase.value = 'finishing'
     await nextTick()
     if (!alive || token !== shotToken) return
-    await tweenCore({
-      fromSize: 28,
-      toSize: 112,
-      fromColor: [255, 255, 255],
-      toColor: [84, 197, 39],
-      duration: EXPAND_MS,
-      ease: easeInOut,
-    })
+    window.clearTimeout(revealTimer)
+    revealTimer = window.setTimeout(() => {
+      revealTimer = 0
+      if (!alive || token !== shotToken) return
+      emit('settled')
+    }, EXPAND_MS)
+    await Promise.all([
+      playCoreMotion([
+        { transform: 'scale(0.25)' },
+        { transform: 'scale(1)' },
+      ], EXPAND_MS, 'ease-in-out'),
+      playCoreMotion([
+        { backgroundColor: '#ffffff' },
+        { backgroundColor: '#54C527' },
+      ], EXPAND_MS, 'ease-in-out', false),
+    ])
     if (!alive || token !== shotToken) return
+    holdCoreStyle({ transform: 'scale(1)', backgroundColor: '#54C527' })
     phase.value = 'collapsing'
     await nextTick()
     if (!alive || token !== shotToken) return
-    await tweenCore({
-      fromSize: 112,
-      toSize: 0,
-      fromColor: [84, 197, 39],
-      toColor: [84, 197, 39],
-      duration: COLLAPSE_MS,
-      ease: easeIn,
-    })
+    await playCoreMotion([
+      { transform: 'scale(1)', backgroundColor: '#54C527' },
+      { transform: 'scale(0)', backgroundColor: '#54C527' },
+    ], COLLAPSE_MS, 'ease-in')
     if (!alive || token !== shotToken) return
     buttonSettled.value = true
     phase.value = 'review'
     resetCoreMotion()
     clearCoreStyle()
+    emit('settled')
   } catch (error) {
-    if (!alive || token !== shotToken) return
+    if (!alive || token !== shotToken || error?.cancelled) return
     console.error(error)
     failBallDetect(token, '识别失败')
   }
 }
 
-function playCoreMotion(frames, duration, easing = 'ease-in-out') {
+function playCoreMotion(frames, duration, easing = 'ease-in-out', reset = true) {
   const core = shutterCoreEl.value
   if (!core) return Promise.resolve()
-  resetCoreMotion()
+  if (reset) resetCoreMotion()
   const animation = core.animate(frames, {
     duration,
     easing,
@@ -696,47 +1005,14 @@ function clearCoreStyle() {
   core.style.width = ''
   core.style.height = ''
   core.style.backgroundColor = ''
+  core.style.transform = ''
 }
 
-function tweenCore({ fromSize, toSize, fromColor, toColor, duration, ease }) {
+function holdCoreStyle(style) {
   const core = shutterCoreEl.value
-  if (!core) return Promise.resolve()
-  core.style.width = `${fromSize}%`
-  core.style.height = `${fromSize}%`
-  core.style.backgroundColor = mixColor(fromColor, toColor, 0)
+  if (!core) return
+  Object.assign(core.style, style)
   resetCoreMotion()
-  const token = motionToken
-  return new Promise((resolve) => {
-    const started = performance.now()
-    const step = (now) => {
-      if (token !== motionToken) {
-        resolve()
-        return
-      }
-      const amount = Math.min(1, (now - started) / duration)
-      const eased = ease(amount)
-      const size = fromSize + (toSize - fromSize) * eased
-      core.style.width = `${size}%`
-      core.style.height = `${size}%`
-      core.style.backgroundColor = mixColor(fromColor, toColor, eased)
-      if (amount < 1) requestAnimationFrame(step)
-      else resolve()
-    }
-    requestAnimationFrame(step)
-  })
-}
-
-function mixColor(from, to, amount) {
-  const channel = (index) => Math.round(from[index] + (to[index] - from[index]) * amount)
-  return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`
-}
-
-function easeInOut(amount) {
-  return amount < 0.5 ? 2 * amount * amount : 1 - ((-2 * amount + 2) ** 2) / 2
-}
-
-function easeIn(amount) {
-  return amount * amount * amount
 }
 
 function failShot(token, message) {
@@ -803,13 +1079,20 @@ function showStill(source) {
 
 function retake() {
   shotToken += 1
+  cancelDetectWork()
   shotCanvas = null
   tableSides = null
+  originalSides = null
   frozen.value = false
   phase.value = 'live'
   errorText.value = ''
   detectedSides.value = null
   shownSides = null
+  boxInvalid.value = false
+  magnifierVisible.value = false
+  dragCorner = -1
+  dragMoved = false
+  dragOrigin = null
   clearNoticeTimer()
   resetCoreMotion()
   clearCoreStyle()
@@ -984,6 +1267,19 @@ function stopStream(target) {
   pointer-events: none;
 }
 
+.overlay.editable {
+  pointer-events: auto;
+  touch-action: none;
+}
+
+.magnifier {
+  position: absolute;
+  z-index: 3;
+  width: 112px;
+  height: 112px;
+  pointer-events: none;
+}
+
 .flash {
   position: absolute;
   inset: 0;
@@ -1008,12 +1304,53 @@ function stopStream(target) {
 }
 
 .bottom {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 5.25rem;
   padding: 0.35rem 0 0.6rem;
+}
+
+.album,
+.restore {
+  position: absolute;
+  left: 1rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1.5px solid var(--white);
+  border-radius: 50%;
+  padding: 0;
+  background: var(--black);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.album img,
+.restore img {
+  width: 1.35rem;
+  height: 1.35rem;
+  display: block;
+}
+
+.album:disabled,
+.restore:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.file {
+  display: none;
+}
+
+.shell.handoff .album,
+.shell.handoff .restore,
+.shell.handoff .file {
+  visibility: hidden;
 }
 
 .shutter {
@@ -1058,8 +1395,9 @@ function stopStream(target) {
   transition: border-color 180ms ease-in-out;
 }
 
-.shutter[data-mode='unavailable'] .shutter-ring {
-  border-color: var(--white-disabled);
+.shutter[data-mode='unavailable'] .shutter-ring,
+.shutter.invalid .shutter-ring {
+  border-color: rgb(84 197 39 / 40%);
 }
 
 .shutter[data-mode='working'] .shutter-ring {
@@ -1090,6 +1428,7 @@ function stopStream(target) {
   height: 82%;
   border-radius: 50%;
   background: var(--white);
+  transform-origin: center;
   transition: background-color 180ms ease-in-out, width 180ms ease-in-out, height 180ms ease-in-out;
 }
 
@@ -1105,26 +1444,44 @@ function stopStream(target) {
   animation: none;
 }
 
-.shutter[data-mode='finishing'] .shutter-core {
-  width: 28%;
-  height: 28%;
-  background: var(--white);
+.shutter[data-mode='finishing'] .shutter-core,
+.shutter[data-mode='collapsing'] .shutter-core {
+  width: 112%;
+  height: 112%;
   transition: none;
   animation: none;
+  will-change: transform;
+}
+
+.shutter[data-mode='finishing'] .shutter-core {
+  background: var(--white);
+  transform: scale(0.25);
 }
 
 .shutter[data-mode='collapsing'] .shutter-core {
-  transition: none;
-  animation: none;
+  background: var(--main);
+  transform: scale(1);
 }
 
-.shutter[data-mode='unavailable'] .shutter-core {
+.shutter[data-mode='unavailable'] .shutter-core,
+.shutter.invalid .shutter-core {
   background: var(--white-disabled);
 }
 
 .shutter[data-mode='confirm'] .shutter-core,
 .shutter[data-mode='retry'] .shutter-core {
   background: var(--white);
+}
+
+.shutter[data-mode='confirm'] .shutter-core {
+  transition: background-color 180ms ease-in-out;
+}
+
+.shutter.invalid[data-mode='confirm'] .shutter-core {
+  background: var(--white-disabled);
+}
+
+.shutter[data-mode='retry'] .shutter-core {
   transition: none;
 }
 
@@ -1135,6 +1492,7 @@ function stopStream(target) {
   height: 54%;
   opacity: 0;
   pointer-events: none;
+  transition: opacity 180ms ease-in-out;
 }
 
 .shutter[data-mode='confirm'] .shutter-check,

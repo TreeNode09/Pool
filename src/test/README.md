@@ -6,7 +6,7 @@
 npm test
 ```
 
-`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
+`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
 
 ## `capture-nav.test.js`
 
@@ -31,16 +31,21 @@ npm test
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
-| returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，晚到的台面结果不再改页面 |
-| shows a retry button when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 显示“没有找到台面”，按钮变成重试，不进入确认页 |
+| returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，不显示相册按钮，通知 Worker 取消当前任务，晚到的台面结果不再改页面 |
+| shows a retry button when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 显示“没有找到台面”，按钮变成重试，不显示相册按钮，不进入确认页 |
 | shows the table detection error when locating an album table throws | 相册检测台面 | 台面检测抛出异常 | 台面检测失败 | 显示“台面检测失败”，按钮变成重试 |
 | keeps the album photo after a missing-table notice disappears | 相册未找到台面 | 失败文案正在显示 | 等待提示自动消失 | 文案消失，仍停在这张相册图，按钮保持重试 |
 | detects the table again after an album missing-table retry | 相册未找到台面 | 按钮是重试 | 点重试 | 重新检测台面；找到后进入确认页 |
 | returns an album missing-table page to the home page | 相册未找到台面 | 失败提示或重试按钮已显示 | 点返回 | 发出回到首页的事件 |
-| shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头 |
+| shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头，不显示相册按钮 |
+| uses the edited table corners when confirming after a drag | 相册确认 | 检测框已显示 | 拖动一个顶点后点确认 | 球检测使用拖动后的台面角点 |
+| disables confirm while the table quad is concave | 相册确认 | 检测框已显示 | 把顶点拖成凹四边形 | 确认按钮变灰且不可用，箭头还在，不开始球检测 |
+| shows the restore button on the confirm page | 相册确认 | 检测框已显示 | 进入确认页 | 左下角显示复原按钮，不显示相册按钮 |
+| restores the original table corners without detecting again | 相册确认 | 检测框已显示 | 拖动一个顶点后点复原，再点确认 | 球检测使用最初保存的台面角点，台面检测只跑过一次 |
+| re-enables confirm after restoring a concave table quad | 相册确认 | 检测框已拖成凹四边形，确认按钮不可用 | 点复原 | 检测框回到最初位置，确认按钮重新可用 |
 | returns an album confirm page to the home page | 相册确认 | 检测框已显示，按钮是确认 | 点返回 | 发出回到首页的事件 |
-| cancels ball detection during the start animation and stays on confirm | 相册确认 | 已点确认，开始检测动画还没结束，识别尚未返回 | 点返回 | 按钮回到确认，不回首页，也不进入结果页 |
-| cancels ball detection after recognition has started and stays on confirm | 相册确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，不回首页，也不进入结果页 |
+| cancels ball detection during the start animation and stays on confirm | 相册确认 | 已点确认，开始检测动画还没结束，识别尚未返回 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回首页，也不进入结果页 |
+| cancels ball detection after recognition has started and stays on confirm | 相册确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回首页，也不进入结果页 |
 | ignores a late recognition result after detection was cancelled | 相册确认 | 球检测已开始，随后被返回打断 | 晚到的识别成功结果 | 仍停在确认页，不发出进入结果页的事件 |
 | ignores a late recognition error after detection was cancelled | 相册确认 | 球检测已开始，随后被返回打断 | 晚到的识别异常 | 仍停在确认页，不显示失败文案，也不进入结果页 |
 | shows a retry button when ball detection throws | 相册确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，按钮变成重试，不进入结果页 |
@@ -56,21 +61,41 @@ npm test
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
-| shows the shutter after the camera stream is ready | 拍照取景 | 假摄像头已经就绪 | 进入拍照页 | 显示取景画面，按钮是拍照 |
+| shows the shutter after the camera stream is ready | 拍照取景 | 假摄像头已经就绪 | 进入拍照页 | 显示取景画面，按钮是拍照，左下角是相册 |
+| emits a photo when an album image is chosen on the camera page | 拍照取景 | 实时取景 | 从相册选入一张图 | 发出选图事件，交给上层切换到相册图 |
 | returns the live camera to the home page | 拍照取景 | 实时取景，未拍照 | 点返回 | 发出回到首页的事件 |
-| shows an error when the camera cannot be opened | 拍照取景 | 打开摄像头失败 | 进入拍照页 | 显示“无法使用摄像头”，快门不可用 |
-| finds a table after pressing the camera shutter | 拍照取景 | 摄像头已就绪 | 按快门且找到台面 | 进入确认页，按钮是确认箭头 |
-| returns a camera table search to the live camera | 拍照检测台面 | 已拍到照片，正在找台面 | 点返回 | 回到取景，不回首页 |
+| shows an error when the camera cannot be opened | 拍照取景 | 打开摄像头失败 | 进入拍照页 | 显示“无法使用摄像头”，快门不可用，外圈是半透明绿色 |
+| finds a table after pressing the camera shutter | 拍照取景 | 摄像头已就绪 | 按快门且找到台面 | 进入确认页，按钮是确认箭头，不显示相册按钮 |
+| returns a camera table search to the live camera | 拍照检测台面 | 已拍到照片，正在找台面 | 点返回 | 回到取景，通知 Worker 取消当前任务，不回首页 |
 | returns a camera missing-table page to the live camera | 拍照未找到台面 | 失败文案正在显示 | 点返回 | 回到取景，不回首页 |
 | returns to live after a camera missing-table notice disappears | 拍照未找到台面 | 失败文案正在显示 | 等待提示自动消失 | 文案消失，自动回到取景 |
 | returns a camera confirm page to the live camera | 拍照确认 | 检测框已显示，按钮是确认 | 点返回 | 回到取景，方便重拍 |
-| cancels camera ball detection and stays on confirm | 拍照确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，不回取景，也不进入结果页 |
+| cancels camera ball detection and stays on confirm | 拍照确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回取景，也不进入结果页 |
 | shows a retry button when camera ball detection throws | 拍照确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，按钮变成重试 |
 | opens the result page after camera ball detection succeeds | 拍照确认 | 已点确认，球检测成功 | 识别成功 | 发出进入结果页的事件 |
 
+## `quad-edit.test.js`
+
+检查确认页拖动检测框时用到的几何规则：凸四边形有效，凹四边形无效，8 字形会在松手后恢复成不交叉的四边形。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| accepts a convex table quad | 无界面 | 四个角构成凸四边形 | 检查形状 | 判定为有效 |
+| marks a concave quad as invalid | 无界面 | 有一个角凹进去 | 检查形状 | 判定为无效，且不是 8 字形 |
+| uncrosses a bowtie into a simple quad | 无界面 | 四边形交叉成 8 字形 | 松手后的纠正 | 交叉消失，并得到凸四边形 |
+| moves one corner without changing the others | 无界面 | 已有四个角 | 移动其中一个角 | 只有这个角和相邻边端点改变 |
+
+## `worker-client.test.js`
+
+用假 Worker 代替真实识别线程。主线程发出识别任务后发送取消，Worker 回 `cancelled` 时，这次识别的 Promise 应被拒绝。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| posts a cancel message and rejects the running recognition | 无界面 | 识别任务已发给假 Worker | 调用取消，假 Worker 回报已取消 | 主线程发出 cancel 消息，这次识别以取消结束 |
+
 ## `App.test.js`
 
-从首页进入相册或拍照流程。结果页用一个只带返回按钮的替身，不创建三维场景。摄像头同样用假视频流。
+从首页进入拍照页，再从拍照页左下角选相册图。结果页用一个只带返回按钮的替身，不创建三维场景。摄像头同样用假视频流。
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |

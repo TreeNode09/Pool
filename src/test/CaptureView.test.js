@@ -5,15 +5,18 @@ import { openCamera } from '../camera.js'
 
 const recognize = vi.fn()
 const locateTable = vi.fn()
-const waitForOpencv = vi.fn(() => Promise.resolve())
+const startDetectWorker = vi.fn(() => Promise.resolve())
+const cancelDetectWork = vi.fn()
 
 vi.mock('../opencv.js', () => ({
-  waitForOpencv: (...args) => waitForOpencv(...args),
+  waitForOpencv: () => Promise.resolve(),
 }))
 
-vi.mock('../detect/recognize.js', () => ({
+vi.mock('../detect/worker-client.js', () => ({
+  startDetectWorker: (...args) => startDetectWorker(...args),
   locateTable: (...args) => locateTable(...args),
   recognize: (...args) => recognize(...args),
+  cancelDetectWork: (...args) => cancelDetectWork(...args),
 }))
 
 vi.mock('../camera.js', () => ({
@@ -49,6 +52,15 @@ function stubBrowser() {
   })
   vi.stubGlobal('requestAnimationFrame', (callback) => setTimeout(() => callback(performance.now()), 0))
   vi.stubGlobal('cancelAnimationFrame', (id) => clearTimeout(id))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  vi.stubGlobal('Image', class {
+    naturalWidth = 200
+    naturalHeight = 150
+    set src(_value) {
+      queueMicrotask(() => this.onload?.())
+    }
+  })
   HTMLCanvasElement.prototype.getContext = () => ({
     drawImage() {},
     clearRect() {},
@@ -62,6 +74,15 @@ function stubBrowser() {
     save() {},
     restore() {},
     arc() {},
+    clip() {},
+  })
+  HTMLElement.prototype.getBoundingClientRect = () => ({
+    left: 0,
+    top: 0,
+    width: 320,
+    height: 420,
+    right: 320,
+    bottom: 420,
   })
   HTMLElement.prototype.animate = () => ({
     finished: Promise.resolve(),
@@ -138,11 +159,12 @@ async function mountCameraConfirm() {
 describe('CaptureView interrupt', () => {
   beforeEach(() => {
     stubBrowser()
-    waitForOpencv.mockReset()
-    waitForOpencv.mockResolvedValue()
+    startDetectWorker.mockReset()
+    startDetectWorker.mockResolvedValue()
     locateTable.mockReset()
     locateTable.mockReturnValue(TABLE_SIDES)
     recognize.mockReset()
+    cancelDetectWork.mockReset()
     openCamera.mockReset()
     openCamera.mockResolvedValue(fakeStream())
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -158,14 +180,97 @@ describe('CaptureView interrupt', () => {
     const wrapper = await mountAlbum()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.notice').exists()).toBe(false)
     wrapper.unmount()
   })
 
+  it('uses the edited table corners when confirming after a drag', async () => {
+    recognize.mockResolvedValue(TABLE_RESULT)
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 64, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 80, clientY: 150, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 80, clientY: 150, pointerId: 1 })
+    await confirmAlbum(wrapper)
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+
+    const sides = recognize.mock.calls[0][2]
+    expect(sides[0].start[0]).toBeCloseTo(50, 0)
+    expect(sides[0].start[1]).toBeCloseTo(37.5, 0)
+    wrapper.unmount()
+  })
+
+  it('disables confirm while the table quad is concave', async () => {
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 256, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 144, clientY: 202, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 144, clientY: 202, pointerId: 1 })
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').element.disabled).toBe(true)
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    expect(wrapper.get('.shutter').classes()).toContain('invalid')
+    expect(wrapper.get('.shutter-check').exists()).toBe(true)
+    await wrapper.get('.shutter').trigger('click')
+    expect(recognize).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shows the restore button on the confirm page', async () => {
+    const wrapper = await mountAlbum()
+    expect(wrapper.get('.restore').attributes('aria-label')).toBe('复原')
+    expect(wrapper.find('.album').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('restores the original table corners without detecting again', async () => {
+    recognize.mockResolvedValue(TABLE_RESULT)
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 64, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 80, clientY: 150, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 80, clientY: 150, pointerId: 1 })
+    await wrapper.get('.restore').trigger('click')
+    await confirmAlbum(wrapper)
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+
+    expect(locateTable).toHaveBeenCalledTimes(1)
+    const sides = recognize.mock.calls[0][2]
+    expect(sides[0].start[0]).toBeCloseTo(40, 0)
+    expect(sides[0].start[1]).toBeCloseTo(30, 0)
+    wrapper.unmount()
+  })
+
+  it('re-enables confirm after restoring a concave table quad', async () => {
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 256, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 144, clientY: 202, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 144, clientY: 202, pointerId: 1 })
+    await flushPromises()
+    expect(wrapper.get('.shutter').element.disabled).toBe(true)
+
+    await wrapper.get('.restore').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.shutter').element.disabled).toBe(false)
+    expect(wrapper.get('.shutter').classes()).not.toContain('invalid')
+    wrapper.unmount()
+  })
+
   it('returns an album table search to the home page and ignores a late table result', async () => {
-    let finishOpencv
-    waitForOpencv.mockImplementation(() => new Promise((resolve) => {
-      finishOpencv = resolve
+    let finishWorker
+    startDetectWorker.mockImplementation(() => new Promise((resolve) => {
+      finishWorker = resolve
     }))
     const wrapper = mount(CaptureView, {
       props: { photo: photoProp() },
@@ -174,13 +279,15 @@ describe('CaptureView interrupt', () => {
     await flushPromises()
     await vi.waitFor(() => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
-      expect(waitForOpencv).toHaveBeenCalled()
+      expect(startDetectWorker).toHaveBeenCalled()
     })
+    expect(wrapper.find('.album').exists()).toBe(false)
 
     await wrapper.get('.back').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
-    finishOpencv()
+    finishWorker()
     await flushPromises()
     await new Promise((resolve) => setTimeout(resolve, 50))
 
@@ -235,6 +342,7 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -250,6 +358,7 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -423,6 +532,7 @@ describe('CaptureView interrupt', () => {
 
     expect(wrapper.get('.notice').text()).toBe('没有找到台面')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
+    expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.shutter-retry').exists()).toBe(true)
     expect(wrapper.emitted('result')).toBeUndefined()
     wrapper.unmount()
@@ -503,11 +613,12 @@ describe('CaptureView interrupt', () => {
 describe('CaptureView camera', () => {
   beforeEach(() => {
     stubBrowser()
-    waitForOpencv.mockReset()
-    waitForOpencv.mockResolvedValue()
+    startDetectWorker.mockReset()
+    startDetectWorker.mockResolvedValue()
     locateTable.mockReset()
     locateTable.mockReturnValue(TABLE_SIDES)
     recognize.mockReset()
+    cancelDetectWork.mockReset()
     openCamera.mockReset()
     openCamera.mockResolvedValue(fakeStream())
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -522,7 +633,22 @@ describe('CaptureView camera', () => {
   it('shows the shutter after the camera stream is ready', async () => {
     const wrapper = await mountCamera()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('ready')
+    expect(wrapper.get('.album').attributes('aria-label')).toBe('相册')
     expect(wrapper.find('video').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('emits a photo when an album image is chosen on the camera page', async () => {
+    const wrapper = await mountCamera()
+    const input = wrapper.get('input[type=file]')
+    const file = new File(['sample'], 'table.png', { type: 'image/png' })
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+    await input.trigger('change')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.emitted('photo')).toHaveLength(1)
+    })
+    expect(wrapper.emitted('photo')[0][0].url).toBe('blob:sample')
     wrapper.unmount()
   })
 
@@ -547,31 +673,33 @@ describe('CaptureView camera', () => {
   })
 
   it('returns a camera table search to the live camera', async () => {
-    let finishOpencv
-    waitForOpencv.mockImplementation(() => new Promise((resolve) => {
-      finishOpencv = resolve
+    let finishWorker
+    startDetectWorker.mockImplementation(() => new Promise((resolve) => {
+      finishWorker = resolve
     }))
     const wrapper = await mountCamera()
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
-      expect(waitForOpencv).toHaveBeenCalled()
+      expect(startDetectWorker).toHaveBeenCalled()
     })
 
     await wrapper.get('.back').trigger('click')
     await flushPromises()
-    finishOpencv()
+    finishWorker()
     await flushPromises()
 
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
     expect(wrapper.emitted('back')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 
   it('finds a table after pressing the camera shutter', async () => {
     const wrapper = await mountCameraConfirm()
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.notice').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -637,6 +765,7 @@ describe('CaptureView camera', () => {
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
+    expect(cancelDetectWork).toHaveBeenCalled()
     wrapper.unmount()
   })
 

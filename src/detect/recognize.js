@@ -7,54 +7,60 @@ import {
   tableRectangle,
   windowPeaks,
 } from './balls.js'
-import { getCandidates, readTable, toLightnessAsync } from './coarse.js'
+import { getCandidates, readTable, toLightness } from './coarse.js'
 import { detectTable } from './table.js'
 import { SNOOKER } from './game.js'
 import { inferHeatmaps } from './model.js'
 
-export function locateTable(canvas) {
+export function locateTable(canvas, shouldCancel) {
+  throwIfCancelled(shouldCancel)
   const cv = globalThis.cv
-  if (typeof cv?.imread !== 'function') throw new Error('OpenCV 还没有就绪')
-  const src = cv.imread(canvas)
+  if (typeof cv?.Mat !== 'function') throw new Error('OpenCV 还没有就绪')
+  const src = readSource(cv, canvas)
   try {
-    return detectTable(cv, src, Math.min(src.rows, src.cols))
+    const sides = detectTable(cv, src, Math.min(src.rows, src.cols))
+    throwIfCancelled(shouldCancel)
+    return sides
   } finally {
     release(src)
   }
 }
 
-export async function recognize(canvas, profile = SNOOKER, quadrilateral = null, onTiming) {
+export async function recognize(canvas, profile = SNOOKER, quadrilateral = null, onTiming, shouldCancel) {
   // throw new Error('识别失败')
   const cv = globalThis.cv
-  if (typeof cv?.imread !== 'function') throw new Error('OpenCV 还没有就绪')
+  if (typeof cv?.Mat !== 'function') throw new Error('OpenCV 还没有就绪')
   const timing = createTiming(onTiming)
   timing.mark('开始')
-  const src = cv.imread(canvas)
+  throwIfCancelled(shouldCancel)
+  const src = readSource(cv, canvas)
   let table = null
-  const pause = (label) => timing.pause(label)
   try {
-    await pause('读图')
-    if (quadrilateral) {
-      table = { quadrilateral, lightness: await toLightnessAsync(cv, src, pause) }
-    } else {
-      table = readTable(cv, src)
-      await pause('台面亮度')
-    }
+    await timing.pause('读图')
+    throwIfCancelled(shouldCancel)
+    table = quadrilateral
+      ? { quadrilateral, lightness: toLightness(cv, src) }
+      : readTable(cv, src)
+    throwIfCancelled(shouldCancel)
     if (!table) {
       timing.mark('结束')
       return { ok: false, message: '没有找到台面', timing: timing.snapshot() }
     }
-    const candidates = await getCandidates(cv, src, table, pause)
+    await timing.pause('台面亮度')
+    throwIfCancelled(shouldCancel)
+    const candidates = getCandidates(cv, src, table)
+    throwIfCancelled(shouldCancel)
     const peaks = []
     if (candidates.length > 0) {
       const logits = await inferHeatmaps(candidates.map((candidate) => candidate.patch), profile.modelUrl)
+      throwIfCancelled(shouldCancel)
       timing.mark('模型推理')
       const channels = profile.classes.length
       for (let index = 0; index < candidates.length; index++) {
         peaks.push(...windowPeaks(candidates[index], logits, index, channels, PATCH_SIZE, profile.peakScore))
       }
-      await pause('找峰')
     }
+    throwIfCancelled(shouldCancel)
     const corners = nearCorners(table.quadrilateral)
     const toTable = homography(corners, tableRectangle(profile.tableAspect))
     if (!toTable) {
@@ -122,10 +128,27 @@ function createTiming(onTiming) {
   }
 }
 
+function throwIfCancelled(shouldCancel) {
+  if (!shouldCancel?.()) return
+  const error = new Error('识别已取消')
+  error.cancelled = true
+  throw error
+}
+
 function yieldToUi() {
   return new Promise((resolve) => {
     requestAnimationFrame(() => resolve())
   })
+}
+
+function readSource(cv, source) {
+  if (source?.data && source.width > 0 && source.height > 0) {
+    const mat = new cv.Mat(source.height, source.width, cv.CV_8UC4)
+    mat.data.set(source.data)
+    return mat
+  }
+  if (typeof cv.imread !== 'function') throw new Error('OpenCV 还没有就绪')
+  return cv.imread(source)
 }
 
 function release(mat) {

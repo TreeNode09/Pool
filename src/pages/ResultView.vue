@@ -26,7 +26,7 @@
 </template>
 
 <script setup>
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { solveAlignedPose } from '../render/pose.js'
@@ -34,6 +34,7 @@ import { poseTransform } from '../render/table-view.js'
 
 const props = defineProps({
   shot: { type: Object, required: true },
+  reveal: { type: Boolean, default: true },
 })
 const emit = defineEmits(['back', 'ready'])
 
@@ -117,10 +118,30 @@ function start(canvas, photoCanvas, scanLine, shot) {
     dragged = true
   })
 
-  const started = performance.now()
+  let started = props.reveal ? performance.now() : 0
+  let revealed = props.reveal
   let settled = false
+  let looping = false
+  const tick = (now) => {
+    if (!alive) return
+    frameId = requestAnimationFrame(tick)
+    paint(now)
+  }
+  const startLoop = () => {
+    if (looping || !alive) return
+    looping = true
+    frameId = requestAnimationFrame(tick)
+  }
+  const stopReveal = watch(() => props.reveal, (reveal) => {
+    if (!reveal || revealed) return
+    revealed = true
+    started = performance.now()
+    paint(started)
+    startLoop()
+  })
 
   const stop = () => {
+    stopReveal()
     controls.dispose()
     disposeObject(tableScene)
     renderer.dispose()
@@ -129,7 +150,7 @@ function start(canvas, photoCanvas, scanLine, shot) {
   const paint = (now) => {
     const frame = resize(renderer)
     if (!frame) return
-    const elapsed = now - started
+    const elapsed = revealed ? now - started : 0
     const scanStart = HOLD_MS
     const scanEnd = HOLD_MS + SCAN_MS
     const scanRaw = elapsed <= scanStart ? 0 : Math.min(1, (elapsed - scanStart) / SCAN_MS)
@@ -187,12 +208,7 @@ function start(canvas, photoCanvas, scanLine, shot) {
   }
   cleanup = stop
   paint(performance.now())
-  const tick = (now) => {
-    if (!alive) return
-    frameId = requestAnimationFrame(tick)
-    paint(now)
-  }
-  frameId = requestAnimationFrame(tick)
+  if (revealed) startLoop()
 }
 
 function alignCamera(result) {
@@ -368,28 +384,6 @@ function drawDetectionFrame(ctx, corners, frame) {
   ctx.lineWidth = Math.max(1.5, shortSide * 0.004)
   traceQuad(ctx, corners)
   ctx.stroke()
-  const cx = corners.reduce((sum, point) => sum + point[0], 0) / corners.length
-  const cy = corners.reduce((sum, point) => sum + point[1], 0) / corners.length
-  ctx.lineWidth = Math.max(2.5, shortSide * 0.012)
-  for (let index = 0; index < corners.length; index += 1) {
-    const corner = corners[index]
-    const previous = corners[(index + corners.length - 1) % corners.length]
-    const next = corners[(index + 1) % corners.length]
-    const ox = corner[0] - cx
-    const oy = corner[1] - cy
-    const span = Math.hypot(ox, oy) || 1
-    const travel = shortSide * 0.028
-    const x = corner[0] + (ox / span) * travel
-    const y = corner[1] + (oy / span) * travel
-    const arm = Math.min(span * 0.28, shortSide * 0.07)
-    const towardPrevious = unit(corner, previous)
-    const towardNext = unit(corner, next)
-    ctx.beginPath()
-    ctx.moveTo(x + towardPrevious.x * arm, y + towardPrevious.y * arm)
-    ctx.lineTo(x, y)
-    ctx.lineTo(x + towardNext.x * arm, y + towardNext.y * arm)
-    ctx.stroke()
-  }
   ctx.restore()
 }
 
@@ -400,13 +394,6 @@ function traceQuad(ctx, corners) {
     else ctx.lineTo(point[0], point[1])
   })
   ctx.closePath()
-}
-
-function unit(from, to) {
-  const x = to[0] - from[0]
-  const y = to[1] - from[1]
-  const length = Math.hypot(x, y) || 1
-  return { x: x / length, y: y / length }
 }
 
 function buildTable(result) {
