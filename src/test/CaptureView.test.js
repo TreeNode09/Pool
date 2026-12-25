@@ -52,6 +52,15 @@ function stubBrowser() {
   })
   vi.stubGlobal('requestAnimationFrame', (callback) => setTimeout(() => callback(performance.now()), 0))
   vi.stubGlobal('cancelAnimationFrame', (id) => clearTimeout(id))
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  vi.stubGlobal('Image', class {
+    naturalWidth = 200
+    naturalHeight = 150
+    set src(_value) {
+      queueMicrotask(() => this.onload?.())
+    }
+  })
   HTMLCanvasElement.prototype.getContext = () => ({
     drawImage() {},
     clearRect() {},
@@ -162,6 +171,7 @@ describe('CaptureView interrupt', () => {
     const wrapper = await mountAlbum()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.notice').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -180,6 +190,7 @@ describe('CaptureView interrupt', () => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
       expect(startDetectWorker).toHaveBeenCalled()
     })
+    expect(wrapper.find('.album').exists()).toBe(false)
 
     await wrapper.get('.back').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
@@ -430,6 +441,7 @@ describe('CaptureView interrupt', () => {
 
     expect(wrapper.get('.notice').text()).toBe('没有找到台面')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
+    expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.shutter-retry').exists()).toBe(true)
     expect(wrapper.emitted('result')).toBeUndefined()
     wrapper.unmount()
@@ -530,7 +542,22 @@ describe('CaptureView camera', () => {
   it('shows the shutter after the camera stream is ready', async () => {
     const wrapper = await mountCamera()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('ready')
+    expect(wrapper.get('.album').attributes('aria-label')).toBe('相册')
     expect(wrapper.find('video').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('emits a photo when an album image is chosen on the camera page', async () => {
+    const wrapper = await mountCamera()
+    const input = wrapper.get('input[type=file]')
+    const file = new File(['sample'], 'table.png', { type: 'image/png' })
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+    await input.trigger('change')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.emitted('photo')).toHaveLength(1)
+    })
+    expect(wrapper.emitted('photo')[0][0].url).toBe('blob:sample')
     wrapper.unmount()
   })
 
@@ -581,6 +608,7 @@ describe('CaptureView camera', () => {
   it('finds a table after pressing the camera shutter', async () => {
     const wrapper = await mountCameraConfirm()
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.notice').exists()).toBe(false)
     wrapper.unmount()
   })

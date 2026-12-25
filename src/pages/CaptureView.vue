@@ -45,6 +45,17 @@
 
       <footer class="bottom">
         <button
+          v-if="albumVisible"
+          type="button"
+          class="album"
+          aria-label="相册"
+          :disabled="!albumEnabled"
+          @click="pickAlbum"
+        >
+          <img :src="albumIcon" alt="" />
+        </button>
+        <input ref="fileEl" class="file" type="file" accept="image/*" @change="onAlbumFile" />
+        <button
           ref="shutterEl"
           type="button"
           class="shutter"
@@ -82,7 +93,7 @@ const props = defineProps({
   debug: { type: Boolean, default: false },
   resultReady: { type: Boolean, default: true },
 })
-const emit = defineEmits(['back', 'result', 'cancel', 'settled'])
+const emit = defineEmits(['back', 'photo', 'result', 'cancel', 'settled'])
 
 const TARGET_RATIO = 3 / 4
 
@@ -92,6 +103,8 @@ const dimEl = ref(null)
 const overlayEl = ref(null)
 const shutterEl = ref(null)
 const shutterCoreEl = ref(null)
+const fileEl = ref(null)
+const picking = ref(false)
 const ready = ref(false)
 const buttonSettled = ref(false)
 const snapButton = ref(false)
@@ -122,6 +135,9 @@ const buttonLabel = computed(() => {
   if (phase.value === 'failed') return tableSides || props.photo ? '重试' : '重拍'
   return '拍照'
 })
+const albumVisible = computed(() => phase.value === 'live' && !props.photo)
+const albumEnabled = computed(() => albumVisible.value && !props.handoff && !picking.value)
+const albumIcon = `${import.meta.env.BASE_URL}icons/album.svg`
 
 let stream = null
 let cameraToken = 0
@@ -539,6 +555,42 @@ function releaseSnapAfterPaint() {
   })
 }
 
+function pickAlbum() {
+  if (!albumEnabled.value) return
+  fileEl.value?.click()
+}
+
+function onAlbumFile(event) {
+  const input = event.target
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || picking.value) return
+  picking.value = true
+  errorText.value = ''
+  const url = URL.createObjectURL(file)
+  const image = new Image()
+  image.onload = () => {
+    picking.value = false
+    if (!alive) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    if (!image.naturalWidth || !image.naturalHeight) {
+      URL.revokeObjectURL(url)
+      errorText.value = '无法读取图片'
+      return
+    }
+    emit('photo', { image, url })
+  }
+  image.onerror = () => {
+    picking.value = false
+    URL.revokeObjectURL(url)
+    if (!alive) return
+    errorText.value = '无法读取图片'
+  }
+  image.src = url
+}
+
 function onShutter() {
   if (phase.value === 'failed') {
     if (tableSides && shotCanvas) {
@@ -605,11 +657,13 @@ async function capture() {
 async function findTable(token) {
   await nextPaint()
   if (!alive || token !== shotToken || !shotCanvas) return
-  await playCoreMotion([
-    { width: '82%', height: '82%', backgroundColor: '#ffffff' },
-    { width: '76%', height: '76%', backgroundColor: '#ffffff' },
-  ], FIND_MS)
-  if (!alive || token !== shotToken || !shotCanvas) return
+  if (!props.photo) {
+    await playCoreMotion([
+      { width: '82%', height: '82%', backgroundColor: '#ffffff' },
+      { width: '76%', height: '76%', backgroundColor: '#ffffff' },
+    ], FIND_MS)
+    if (!alive || token !== shotToken || !shotCanvas) return
+  }
   try {
     await startDetectWorker()
     if (!alive || token !== shotToken) return
@@ -1021,12 +1075,49 @@ function stopStream(target) {
 }
 
 .bottom {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
   min-height: 5.25rem;
   padding: 0.35rem 0 0.6rem;
+}
+
+.album {
+  position: absolute;
+  left: 1rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  border: 1.5px solid var(--white);
+  border-radius: 50%;
+  padding: 0;
+  background: var(--black);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.album img {
+  width: 1.35rem;
+  height: 1.35rem;
+  display: block;
+}
+
+.album:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.file {
+  display: none;
+}
+
+.shell.handoff .album,
+.shell.handoff .file {
+  visibility: hidden;
 }
 
 .shutter {
@@ -1072,7 +1163,7 @@ function stopStream(target) {
 }
 
 .shutter[data-mode='unavailable'] .shutter-ring {
-  border-color: var(--white-disabled);
+  border-color: rgb(84 197 39 / 40%);
 }
 
 .shutter[data-mode='working'] .shutter-ring {

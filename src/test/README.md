@@ -31,13 +31,13 @@ npm test
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
-| returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，通知 Worker 取消当前任务，晚到的台面结果不再改页面 |
-| shows a retry button when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 显示“没有找到台面”，按钮变成重试，不进入确认页 |
+| returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，不显示相册按钮，通知 Worker 取消当前任务，晚到的台面结果不再改页面 |
+| shows a retry button when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 显示“没有找到台面”，按钮变成重试，不显示相册按钮，不进入确认页 |
 | shows the table detection error when locating an album table throws | 相册检测台面 | 台面检测抛出异常 | 台面检测失败 | 显示“台面检测失败”，按钮变成重试 |
 | keeps the album photo after a missing-table notice disappears | 相册未找到台面 | 失败文案正在显示 | 等待提示自动消失 | 文案消失，仍停在这张相册图，按钮保持重试 |
 | detects the table again after an album missing-table retry | 相册未找到台面 | 按钮是重试 | 点重试 | 重新检测台面；找到后进入确认页 |
 | returns an album missing-table page to the home page | 相册未找到台面 | 失败提示或重试按钮已显示 | 点返回 | 发出回到首页的事件 |
-| shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头 |
+| shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头，不显示相册按钮 |
 | returns an album confirm page to the home page | 相册确认 | 检测框已显示，按钮是确认 | 点返回 | 发出回到首页的事件 |
 | cancels ball detection during the start animation and stays on confirm | 相册确认 | 已点确认，开始检测动画还没结束，识别尚未返回 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回首页，也不进入结果页 |
 | cancels ball detection after recognition has started and stays on confirm | 相册确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回首页，也不进入结果页 |
@@ -56,10 +56,11 @@ npm test
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
-| shows the shutter after the camera stream is ready | 拍照取景 | 假摄像头已经就绪 | 进入拍照页 | 显示取景画面，按钮是拍照 |
+| shows the shutter after the camera stream is ready | 拍照取景 | 假摄像头已经就绪 | 进入拍照页 | 显示取景画面，按钮是拍照，左下角是相册 |
+| emits a photo when an album image is chosen on the camera page | 拍照取景 | 实时取景 | 从相册选入一张图 | 发出选图事件，交给上层切换到相册图 |
 | returns the live camera to the home page | 拍照取景 | 实时取景，未拍照 | 点返回 | 发出回到首页的事件 |
-| shows an error when the camera cannot be opened | 拍照取景 | 打开摄像头失败 | 进入拍照页 | 显示“无法使用摄像头”，快门不可用 |
-| finds a table after pressing the camera shutter | 拍照取景 | 摄像头已就绪 | 按快门且找到台面 | 进入确认页，按钮是确认箭头 |
+| shows an error when the camera cannot be opened | 拍照取景 | 打开摄像头失败 | 进入拍照页 | 显示“无法使用摄像头”，快门不可用，外圈是半透明绿色 |
+| finds a table after pressing the camera shutter | 拍照取景 | 摄像头已就绪 | 按快门且找到台面 | 进入确认页，按钮是确认箭头，不显示相册按钮 |
 | returns a camera table search to the live camera | 拍照检测台面 | 已拍到照片，正在找台面 | 点返回 | 回到取景，通知 Worker 取消当前任务，不回首页 |
 | returns a camera missing-table page to the live camera | 拍照未找到台面 | 失败文案正在显示 | 点返回 | 回到取景，不回首页 |
 | returns to live after a camera missing-table notice disappears | 拍照未找到台面 | 失败文案正在显示 | 等待提示自动消失 | 文案消失，自动回到取景 |
@@ -78,7 +79,7 @@ npm test
 
 ## `App.test.js`
 
-从首页进入相册或拍照流程。结果页用一个只带返回按钮的替身，不创建三维场景。摄像头同样用假视频流。
+从首页进入拍照页，再从拍照页左下角选相册图。结果页用一个只带返回按钮的替身，不创建三维场景。摄像头同样用假视频流。
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |

@@ -4,29 +4,22 @@
     <p>用后置摄像头对准台面</p>
     <p class="status" :data-state="loadState">{{ loadText }}</p>
     <p v-if="loadError" class="error">{{ loadError }}</p>
-    <button type="button" :disabled="opening || loadState !== 'ready'" @click="start">开始检测</button>
-    <button type="button" class="secondary" :disabled="opening || loadState !== 'ready'" @click="pick">选择图片</button>
+    <button type="button" :disabled="loadState !== 'ready'" @click="start">开始检测</button>
     <label class="debug-toggle">
       <input v-model="debug" type="checkbox" />
       调试耗时
     </label>
-    <input ref="fileEl" class="file" type="file" accept="image/*" @change="onFile" />
-    <p v-if="errorText" class="error">{{ errorText }}</p>
   </main>
 </template>
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { cameraErrorText, openCamera } from '../camera.js'
 import { startDetectWorker } from '../detect/worker-client.js'
 import { waitForOpencv } from '../opencv.js'
 
-const emit = defineEmits(['start', 'photo'])
+const emit = defineEmits(['start'])
 const debug = defineModel('debug', { type: Boolean, default: false })
 
-const opening = ref(false)
-const fileEl = ref(null)
-const errorText = ref('')
 const opencvState = ref('loading')
 const modelState = ref('loading')
 const opencvError = ref('')
@@ -62,50 +55,9 @@ onMounted(() => {
   })
 })
 
-function pick() {
-  if (opening.value || loadState.value !== 'ready') return
-  errorText.value = ''
-  fileEl.value?.click()
-}
-
-function onFile(event) {
-  const input = event.target
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file || opening.value) return
-  opening.value = true
-  errorText.value = ''
-  const url = URL.createObjectURL(file)
-  const image = new Image()
-  image.onload = () => {
-    opening.value = false
-    if (!image.naturalWidth || !image.naturalHeight) {
-      URL.revokeObjectURL(url)
-      errorText.value = '无法读取图片'
-      return
-    }
-    emit('photo', { image, url })
-  }
-  image.onerror = () => {
-    opening.value = false
-    URL.revokeObjectURL(url)
-    errorText.value = '无法读取图片'
-  }
-  image.src = url
-}
-
-async function start() {
-  if (opening.value) return
-  opening.value = true
-  errorText.value = ''
-  try {
-    const stream = await openCamera()
-    emit('start', stream)
-  } catch (error) {
-    errorText.value = cameraErrorText(error)
-  } finally {
-    opening.value = false
-  }
+function start() {
+  if (loadState.value !== 'ready') return
+  emit('start')
 }
 </script>
 
@@ -153,20 +105,9 @@ button {
   -webkit-tap-highlight-color: transparent;
 }
 
-button.secondary {
-  margin-top: 0;
-  background: transparent;
-  color: var(--white);
-  box-shadow: inset 0 0 0 1.5px var(--white-disabled);
-}
-
 button:disabled {
   cursor: default;
   opacity: 0.6;
-}
-
-.file {
-  display: none;
 }
 
 .debug-toggle {

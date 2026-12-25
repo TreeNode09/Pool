@@ -57,10 +57,8 @@ function stubBrowser() {
   })
   vi.stubGlobal('requestAnimationFrame', (callback) => setTimeout(() => callback(performance.now()), 0))
   vi.stubGlobal('cancelAnimationFrame', (id) => clearTimeout(id))
-  vi.stubGlobal('URL', {
-    createObjectURL: () => 'blob:sample',
-    revokeObjectURL() {},
-  })
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sample')
+  vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
   vi.stubGlobal('Image', class {
     naturalWidth = 200
     naturalHeight = 150
@@ -103,6 +101,11 @@ async function openAlbumConfirm(wrapper) {
   await vi.waitFor(() => {
     expect(wrapper.get('.status').attributes('data-state')).toBe('ready')
   })
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  await vi.waitFor(() => {
+    expect(wrapper.get('.album').attributes('aria-label')).toBe('相册')
+  })
   const input = wrapper.get('input[type=file]')
   const file = new File(['sample'], 'table.png', { type: 'image/png' })
   Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
@@ -132,6 +135,7 @@ describe('App result navigation', () => {
   afterEach(() => {
     document.body.innerHTML = ''
     vi.unstubAllGlobals()
+    vi.restoreAllMocks()
   })
 
   it('returns from the result page to the album confirm page', async () => {
