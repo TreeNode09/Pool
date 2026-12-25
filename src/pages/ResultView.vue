@@ -384,28 +384,6 @@ function drawDetectionFrame(ctx, corners, frame) {
   ctx.lineWidth = Math.max(1.5, shortSide * 0.004)
   traceQuad(ctx, corners)
   ctx.stroke()
-  const cx = corners.reduce((sum, point) => sum + point[0], 0) / corners.length
-  const cy = corners.reduce((sum, point) => sum + point[1], 0) / corners.length
-  ctx.lineWidth = Math.max(2.5, shortSide * 0.012)
-  for (let index = 0; index < corners.length; index += 1) {
-    const corner = corners[index]
-    const previous = corners[(index + corners.length - 1) % corners.length]
-    const next = corners[(index + 1) % corners.length]
-    const ox = corner[0] - cx
-    const oy = corner[1] - cy
-    const span = Math.hypot(ox, oy) || 1
-    const travel = shortSide * 0.028
-    const x = corner[0] + (ox / span) * travel
-    const y = corner[1] + (oy / span) * travel
-    const arm = Math.min(span * 0.28, shortSide * 0.07)
-    const towardPrevious = unit(corner, previous)
-    const towardNext = unit(corner, next)
-    ctx.beginPath()
-    ctx.moveTo(x + towardPrevious.x * arm, y + towardPrevious.y * arm)
-    ctx.lineTo(x, y)
-    ctx.lineTo(x + towardNext.x * arm, y + towardNext.y * arm)
-    ctx.stroke()
-  }
   ctx.restore()
 }
 
@@ -416,13 +394,6 @@ function traceQuad(ctx, corners) {
     else ctx.lineTo(point[0], point[1])
   })
   ctx.closePath()
-}
-
-function unit(from, to) {
-  const x = to[0] - from[0]
-  const y = to[1] - from[1]
-  const length = Math.hypot(x, y) || 1
-  return { x: x / length, y: y / length }
 }
 
 function buildTable(result) {

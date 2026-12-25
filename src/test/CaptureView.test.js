@@ -74,6 +74,15 @@ function stubBrowser() {
     save() {},
     restore() {},
     arc() {},
+    clip() {},
+  })
+  HTMLElement.prototype.getBoundingClientRect = () => ({
+    left: 0,
+    top: 0,
+    width: 320,
+    height: 420,
+    right: 320,
+    bottom: 420,
   })
   HTMLElement.prototype.animate = () => ({
     finished: Promise.resolve(),
@@ -173,6 +182,88 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
     expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.notice').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('uses the edited table corners when confirming after a drag', async () => {
+    recognize.mockResolvedValue(TABLE_RESULT)
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 64, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 80, clientY: 150, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 80, clientY: 150, pointerId: 1 })
+    await confirmAlbum(wrapper)
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+
+    const sides = recognize.mock.calls[0][2]
+    expect(sides[0].start[0]).toBeCloseTo(50, 0)
+    expect(sides[0].start[1]).toBeCloseTo(37.5, 0)
+    wrapper.unmount()
+  })
+
+  it('disables confirm while the table quad is concave', async () => {
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 256, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 144, clientY: 202, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 144, clientY: 202, pointerId: 1 })
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').element.disabled).toBe(true)
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    expect(wrapper.get('.shutter').classes()).toContain('invalid')
+    expect(wrapper.get('.shutter-check').exists()).toBe(true)
+    await wrapper.get('.shutter').trigger('click')
+    expect(recognize).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('shows the restore button on the confirm page', async () => {
+    const wrapper = await mountAlbum()
+    expect(wrapper.get('.restore').attributes('aria-label')).toBe('复原')
+    expect(wrapper.find('.album').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('restores the original table corners without detecting again', async () => {
+    recognize.mockResolvedValue(TABLE_RESULT)
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 64, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 80, clientY: 150, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 80, clientY: 150, pointerId: 1 })
+    await wrapper.get('.restore').trigger('click')
+    await confirmAlbum(wrapper)
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+
+    expect(locateTable).toHaveBeenCalledTimes(1)
+    const sides = recognize.mock.calls[0][2]
+    expect(sides[0].start[0]).toBeCloseTo(40, 0)
+    expect(sides[0].start[1]).toBeCloseTo(30, 0)
+    wrapper.unmount()
+  })
+
+  it('re-enables confirm after restoring a concave table quad', async () => {
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    await overlay.trigger('pointerdown', { clientX: 256, clientY: 138, pointerId: 1 })
+    await overlay.trigger('pointermove', { clientX: 144, clientY: 202, pointerId: 1 })
+    await overlay.trigger('pointerup', { clientX: 144, clientY: 202, pointerId: 1 })
+    await flushPromises()
+    expect(wrapper.get('.shutter').element.disabled).toBe(true)
+
+    await wrapper.get('.restore').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.shutter').element.disabled).toBe(false)
+    expect(wrapper.get('.shutter').classes()).not.toContain('invalid')
     wrapper.unmount()
   })
 
