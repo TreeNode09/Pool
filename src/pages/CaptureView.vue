@@ -1,5 +1,5 @@
 <template>
-  <div class="shell" :class="{ handoff: handoff, settled: buttonSettled }">
+  <div class="shell" :class="{ handoff: handoff, settled: buttonSettled, detecting: chromeDetecting, leaving: chromeLeaving, snap: snapButton }">
     <div class="panel">
       <header class="top">
         <button type="button" class="back" aria-label="返回" @click="onBack">
@@ -7,6 +7,7 @@
             <path d="M6 6l18 18M24 6L6 24" />
           </svg>
         </button>
+        <p v-if="adjustTitleVisible" class="title">调整选框</p>
       </header>
 
       <div class="stage">
@@ -28,9 +29,10 @@
             playsinline
             disablepictureinpicture
           ></video>
-          <canvas v-show="frozen" ref="stillEl" class="preview still" :class="{ contain: photo }"></canvas>
+          <canvas v-show="frozen && !rotateCovering" ref="stillEl" class="preview still inset"></canvas>
           <div ref="dimEl" class="dim"></div>
           <canvas
+            v-show="!rotateCovering"
             ref="overlayEl"
             class="overlay"
             :class="{ editable: boxEditable }"
@@ -39,6 +41,7 @@
             @pointerup="onOverlayPointerUp"
             @pointercancel="onOverlayPointerUp"
           ></canvas>
+          <canvas v-show="rotateCovering" ref="rotatePreviewEl" class="rotate-preview"></canvas>
           <canvas v-show="magnifierVisible" ref="magnifierEl" class="magnifier"></canvas>
           <div v-if="flashKey" :key="flashKey" class="flash"></div>
           <p v-if="errorText" class="notice">{{ errorText }}</p>
@@ -53,32 +56,36 @@
       </aside>
 
       <footer class="bottom">
-        <button
+        <IconLabelButton
           v-if="albumVisible"
-          type="button"
           class="album"
-          aria-label="相册"
+          label="打开"
+          :icon="albumIcon"
           :disabled="!albumEnabled"
           @click="pickAlbum"
-        >
-          <img :src="albumIcon" alt="" />
-        </button>
-        <button
+        />
+        <IconLabelButton
           v-if="restoreVisible"
-          type="button"
           class="restore"
-          aria-label="复原"
+          label="重置"
+          :icon="refreshIcon"
           :disabled="!restoreEnabled"
           @click="restoreTable"
-        >
-          <img :src="refreshIcon" alt="" />
-        </button>
+        />
+        <IconLabelButton
+          v-if="rotateVisible"
+          class="rotate"
+          label="旋转"
+          :icon="rotateIcon"
+          :disabled="!rotateEnabled"
+          @click="rotateTable"
+        />
         <input ref="fileEl" class="file" type="file" accept="image/*" @change="onAlbumFile" />
         <button
           ref="shutterEl"
           type="button"
           class="shutter"
-          :class="{ snap: snapButton, invalid: boxInvalid && phase === 'review' }"
+          :class="{ snap: snapButton, invalid: boxInvalid && boxEditable, rotating }"
           :data-mode="shutterMode"
           :aria-label="buttonLabel"
           :disabled="!buttonEnabled"
@@ -107,11 +114,15 @@ import { isBallDetecting, resolveBackAction } from '../capture-nav.js'
 import {
   clampPoint,
   cornersFromSides,
+  fullImageSides,
   isConvexQuad,
   moveCorner,
+  rotateSidesCCW,
   settleCorners,
   sidesFromCorners,
 } from '../detect/quad-edit.js'
+import { fitLongEdge, fittedPhotoRect, PHOTO_INSET } from '../render/photo-layout.js'
+import IconLabelButton from '../components/IconLabelButton.vue'
 
 const props = defineProps({
   stream: { type: Object, default: null },
@@ -126,6 +137,7 @@ const TARGET_RATIO = 3 / 4
 
 const videoEl = ref(null)
 const stillEl = ref(null)
+const rotatePreviewEl = ref(null)
 const dimEl = ref(null)
 const overlayEl = ref(null)
 const magnifierEl = ref(null)
@@ -144,16 +156,23 @@ const detectedSides = ref(null)
 const timingMarks = ref([])
 const boxInvalid = ref(false)
 const magnifierVisible = ref(false)
+const rotating = ref(false)
+const rotateCovering = ref(false)
 const EDGE_COLOR = '#fff'
 const INVALID_COLOR = '#ff4d4d'
 const HANDLE_RADIUS = 28
 
 const buttonEnabled = computed(() => {
+  if (rotating.value) return false
   if (phase.value === 'review') return !boxInvalid.value
-  if (phase.value === 'failed') return true
+  if (phase.value === 'failed') return !detectedSides.value?.length || !boxInvalid.value
   return phase.value === 'live' && ready.value && !errorText.value
 })
-const boxEditable = computed(() => phase.value === 'review' && !props.handoff)
+const boxEditable = computed(() => (
+  (phase.value === 'review' || (phase.value === 'failed' && !!detectedSides.value?.length))
+  && !props.handoff
+  && !rotating.value
+))
 const shutterMode = computed(() => {
   if (phase.value === 'finishing' || phase.value === 'collapsing') return phase.value
   if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'finding'
@@ -171,10 +190,39 @@ const buttonLabel = computed(() => {
 })
 const albumVisible = computed(() => phase.value === 'live' && !props.photo)
 const albumEnabled = computed(() => albumVisible.value && !props.handoff && !picking.value)
-const restoreVisible = computed(() => phase.value === 'review')
-const restoreEnabled = computed(() => restoreVisible.value && !props.handoff)
+const boxChromeVisible = computed(() => (
+  !!detectedSides.value?.length
+  && (
+    phase.value === 'review'
+    || phase.value === 'failed'
+    || phase.value === 'working'
+    || phase.value === 'finishing'
+    || phase.value === 'collapsing'
+  )
+))
+const restoreVisible = computed(() => boxChromeVisible.value)
+const restoreEnabled = computed(() => (
+  restoreVisible.value
+  && !props.handoff
+  && !rotating.value
+  && (phase.value === 'review' || phase.value === 'failed')
+))
+const rotateVisible = computed(() => restoreVisible.value)
+const rotateEnabled = computed(() => restoreEnabled.value)
+const adjustTitleVisible = computed(() => {
+  if (phase.value === 'finding' || boxChromeVisible.value) return true
+  return phase.value === 'failed' && !!detectedSides.value?.length
+})
+const chromeDetecting = computed(() => (
+  phase.value === 'working' || phase.value === 'finishing'
+))
+const chromeLeaving = computed(() => (
+  phase.value === 'collapsing'
+  || (props.handoff && phase.value !== 'working' && phase.value !== 'finishing')
+))
 const albumIcon = `${import.meta.env.BASE_URL}icons/album.svg`
 const refreshIcon = `${import.meta.env.BASE_URL}icons/refresh.svg`
+const rotateIcon = `${import.meta.env.BASE_URL}icons/rotate.svg`
 
 let stream = null
 let cameraToken = 0
@@ -202,13 +250,21 @@ const START_MS = 450
 const FIND_MS = 60
 const EXPAND_MS = 150
 const COLLAPSE_MS = 450
+const ROTATE_MS = 350
 let noticeTimer = 0
 let snapToken = 0
 let finishResultWait = null
 let revealTimer = 0
 
 watch(() => props.handoff, (handoff, wasHandoff) => {
-  if (wasHandoff && !handoff && isBallDetecting(phase.value)) cancelDetect(false)
+  if (!wasHandoff || handoff) return
+  if (isBallDetecting(phase.value)) {
+    cancelDetect(false)
+    return
+  }
+  snapButton.value = true
+  buttonSettled.value = false
+  releaseSnapAfterPaint()
 })
 
 onMounted(() => {
@@ -347,16 +403,15 @@ function frameSource() {
   return { image: video, width: video?.videoWidth || 0, height: video?.videoHeight || 0 }
 }
 
-function containedRect(imageWidth, imageHeight, viewWidth, viewHeight) {
-  const scale = Math.min(viewWidth / imageWidth, viewHeight / imageHeight)
-  const width = imageWidth * scale
-  const height = imageHeight * scale
-  return {
-    x: (viewWidth - width) / 2,
-    y: (viewHeight - height) / 2,
-    width,
-    height,
-  }
+function photoDrawRect(overlay) {
+  return fittedPhotoRect(
+    shotCanvas.width,
+    shotCanvas.height,
+    overlay.width,
+    overlay.height,
+    PHOTO_INSET,
+    overlay.clientWidth || overlay.width,
+  )
 }
 
 function projectTable() {
@@ -365,20 +420,12 @@ function projectTable() {
     detectedSides.value = null
     return
   }
-  let scaleX = overlay.width / shotCanvas.width
-  let scaleY = overlay.height / shotCanvas.height
-  let offsetX = 0
-  let offsetY = 0
-  if (props.photo) {
-    const rect = containedRect(shotCanvas.width, shotCanvas.height, overlay.width, overlay.height)
-    scaleX = rect.width / shotCanvas.width
-    scaleY = rect.height / shotCanvas.height
-    offsetX = rect.x
-    offsetY = rect.y
-  }
+  const rect = photoDrawRect(overlay)
+  const scaleX = rect.width / shotCanvas.width
+  const scaleY = rect.height / shotCanvas.height
   detectedSides.value = tableSides.map((side) => ({
-    start: [side.start[0] * scaleX + offsetX, side.start[1] * scaleY + offsetY],
-    end: [side.end[0] * scaleX + offsetX, side.end[1] * scaleY + offsetY],
+    start: [side.start[0] * scaleX + rect.x, side.start[1] * scaleY + rect.y],
+    end: [side.end[0] * scaleX + rect.x, side.end[1] * scaleY + rect.y],
     kind: side.kind,
   }))
 }
@@ -515,20 +562,10 @@ function overlayPoint(event) {
 function imageFromOverlay(point) {
   const overlay = overlayEl.value
   if (!overlay || !shotCanvas || !point) return null
-  let scaleX = overlay.width / shotCanvas.width
-  let scaleY = overlay.height / shotCanvas.height
-  let offsetX = 0
-  let offsetY = 0
-  if (props.photo) {
-    const rect = containedRect(shotCanvas.width, shotCanvas.height, overlay.width, overlay.height)
-    scaleX = rect.width / shotCanvas.width
-    scaleY = rect.height / shotCanvas.height
-    offsetX = rect.x
-    offsetY = rect.y
-  }
+  const rect = photoDrawRect(overlay)
   return clampPoint([
-    (point.x - offsetX) / scaleX,
-    (point.y - offsetY) / scaleY,
+    (point.x - rect.x) / (rect.width / shotCanvas.width),
+    (point.y - rect.y) / (rect.height / shotCanvas.height),
   ], shotCanvas.width, shotCanvas.height)
 }
 
@@ -576,6 +613,112 @@ function restoreTable() {
   tableSides = cloneSides(originalSides)
   refreshBoxValidity()
   projectTable()
+}
+
+function rotateCanvasCCW(source) {
+  const canvas = document.createElement('canvas')
+  canvas.width = source.height
+  canvas.height = source.width
+  const ctx = canvas.getContext('2d', { willReadFrequently: true })
+  if (!ctx) return null
+  ctx.translate(0, canvas.height)
+  ctx.rotate(-Math.PI / 2)
+  ctx.drawImage(source, 0, 0)
+  return canvas
+}
+
+function cssPhotoRect(imageWidth, imageHeight) {
+  const overlay = overlayEl.value
+  if (!overlay) return null
+  const cssWidth = overlay.clientWidth || overlay.width
+  const cssHeight = overlay.clientHeight || overlay.height
+  return fittedPhotoRect(imageWidth, imageHeight, cssWidth, cssHeight, PHOTO_INSET, cssWidth)
+}
+
+function paintRotatePreview() {
+  const preview = rotatePreviewEl.value
+  const overlay = overlayEl.value
+  const still = stillEl.value
+  if (!preview || !overlay || !still || !shotCanvas) return
+  preview.width = overlay.width
+  preview.height = overlay.height
+  const ctx = preview.getContext('2d')
+  if (!ctx) return
+  ctx.clearRect(0, 0, preview.width, preview.height)
+  const rect = photoDrawRect(overlay)
+  ctx.drawImage(still, rect.x, rect.y, rect.width, rect.height)
+  ctx.drawImage(overlay, 0, 0)
+}
+
+function clearRotatePreview() {
+  const preview = rotatePreviewEl.value
+  if (!preview) return
+  preview.getAnimations?.().forEach((animation) => animation.cancel())
+  preview.style.transform = ''
+}
+
+async function playRotateMotion(endScale) {
+  const preview = rotatePreviewEl.value
+  if (!preview?.animate) return
+  const animation = preview.animate([
+    { transform: 'rotate(0deg) scale(1)' },
+    { transform: `rotate(-90deg) scale(${endScale})` },
+  ], {
+    duration: ROTATE_MS,
+    easing: 'ease-in-out',
+    fill: 'forwards',
+  })
+  await Promise.all([
+    animation.finished.catch(() => {}),
+    new Promise((resolve) => {
+      window.setTimeout(resolve, ROTATE_MS)
+    }),
+  ])
+  animation.cancel()
+  preview.style.transform = ''
+}
+
+async function rotateTable() {
+  if (!rotateEnabled.value || !shotCanvas || !tableSides) return
+  const token = shotToken
+  const width = shotCanvas.width
+  const height = shotCanvas.height
+  const rotated = rotateCanvasCCW(shotCanvas)
+  if (!rotated) return
+  dragCorner = -1
+  dragMoved = false
+  dragOrigin = null
+  magnifierVisible.value = false
+  snapButton.value = true
+  rotating.value = true
+  const from = cssPhotoRect(width, height)
+  const to = cssPhotoRect(rotated.width, rotated.height)
+  const endScale = from?.height > 0 && to ? to.width / from.height : 1
+  await nextTick()
+  paintOverlay(performance.now())
+  paintRotatePreview()
+  rotateCovering.value = true
+  await nextTick()
+  await playRotateMotion(endScale)
+  if (!alive || token !== shotToken) {
+    clearRotatePreview()
+    rotateCovering.value = false
+    rotating.value = false
+    releaseSnapAfterPaint()
+    return
+  }
+  shotCanvas = rotated
+  tableSides = rotateSidesCCW(tableSides, width)
+  if (originalSides) originalSides = rotateSidesCCW(originalSides, width)
+  refreshBoxValidity()
+  showStill(shotCanvas)
+  clearRotatePreview()
+  rotateCovering.value = false
+  await nextTick()
+  projectTable()
+  paintOverlay(performance.now())
+  rotating.value = false
+  releaseSnapAfterPaint()
 }
 
 function onOverlayPointerDown(event) {
@@ -734,6 +877,9 @@ function cancelDetect(closeResult = true) {
   snapButton.value = true
   resetCoreMotion()
   clearCoreStyle()
+  clearRotatePreview()
+  rotateCovering.value = false
+  rotating.value = false
   phase.value = 'review'
   buttonSettled.value = false
   errorText.value = ''
@@ -814,12 +960,13 @@ function onShutter() {
 async function preparePhoto() {
   const source = frameSource()
   if (!props.photo || source.width < 2 || source.height < 2 || !source.image) return
+  const size = fitLongEdge(source.width, source.height)
   const canvas = document.createElement('canvas')
-  canvas.width = source.width
-  canvas.height = source.height
+  canvas.width = size.width
+  canvas.height = size.height
   const ctx = canvas.getContext('2d', { willReadFrequently: true })
   if (!ctx) return
-  ctx.drawImage(source.image, 0, 0)
+  ctx.drawImage(source.image, 0, 0, size.width, size.height)
   const token = ++shotToken
   shotCanvas = canvas
   tableSides = null
@@ -878,12 +1025,8 @@ async function findTable(token) {
     if (!alive || token !== shotToken) return
     const sides = await locateTable(shotCanvas)
     if (!alive || token !== shotToken) return
-    if (!sides) {
-      failShot(token, '没有找到台面')
-      return
-    }
-    tableSides = cloneSides(sides)
-    originalSides = cloneSides(sides)
+    tableSides = cloneSides(sides || fullImageSides(shotCanvas.width, shotCanvas.height))
+    originalSides = cloneSides(tableSides)
     refreshBoxValidity()
     projectTable()
     resetCoreMotion()
@@ -898,7 +1041,7 @@ async function findTable(token) {
 
 async function confirmTable() {
   if ((phase.value !== 'review' && phase.value !== 'failed') || !shotCanvas || !tableSides) return
-  if (phase.value === 'review' && boxInvalid.value) return
+  if (boxInvalid.value) return
   const token = shotToken
   phase.value = 'working'
   buttonSettled.value = false
@@ -1083,6 +1226,9 @@ function retake() {
   shotCanvas = null
   tableSides = null
   originalSides = null
+  rotating.value = false
+  rotateCovering.value = false
+  clearRotatePreview()
   frozen.value = false
   phase.value = 'live'
   errorText.value = ''
@@ -1129,7 +1275,7 @@ function stopStream(target) {
   background: transparent;
 }
 
-.shell.handoff .top,
+.shell.handoff .back,
 .shell.handoff .stage {
   visibility: hidden;
 }
@@ -1184,11 +1330,24 @@ function stopStream(target) {
 }
 
 .top {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
   height: 2.75rem;
   padding: 0 0.5rem;
+}
+
+.title {
+  position: absolute;
+  left: 50%;
+  margin: 0;
+  transform: translateX(-50%);
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+  transition: opacity 300ms ease;
 }
 
 .back {
@@ -1225,11 +1384,23 @@ function stopStream(target) {
 }
 
 .frame {
+  --photo-inset: 18px;
   position: relative;
   width: min(100cqw, calc(100cqh * 3 / 4));
   aspect-ratio: 3 / 4;
   overflow: hidden;
   background: var(--black);
+}
+
+.rotate-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+  pointer-events: none;
 }
 
 .preview,
@@ -1251,6 +1422,13 @@ function stopStream(target) {
 .still {
   position: absolute;
   inset: 0;
+}
+
+.still.inset {
+  inset: var(--photo-inset);
+  width: calc(100% - 2 * var(--photo-inset));
+  height: calc(100% - 2 * var(--photo-inset));
+  object-fit: contain;
 }
 
 .dim {
@@ -1317,30 +1495,33 @@ function stopStream(target) {
 .restore {
   position: absolute;
   left: 1rem;
-  width: 2.75rem;
-  height: 2.75rem;
-  display: grid;
-  place-items: center;
-  box-sizing: border-box;
-  border: 1.5px solid var(--white);
-  border-radius: 50%;
-  padding: 0;
-  background: var(--black);
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
 }
 
-.album img,
-.restore img {
-  width: 1.35rem;
-  height: 1.35rem;
-  display: block;
+.rotate {
+  position: absolute;
+  right: 1rem;
 }
 
-.album:disabled,
-.restore:disabled {
-  cursor: default;
-  opacity: 0.45;
+.restore,
+.rotate {
+  transition: opacity 300ms ease;
+}
+
+.shell.detecting .title {
+  opacity: 0;
+}
+
+.shell.leaving .title,
+.shell.leaving .restore,
+.shell.leaving .rotate {
+  opacity: 0;
+  transition: opacity 300ms ease-in;
+}
+
+.shell.snap .title,
+.shell.snap .restore,
+.shell.snap .rotate {
+  transition: none;
 }
 
 .file {
@@ -1348,8 +1529,13 @@ function stopStream(target) {
 }
 
 .shell.handoff .album,
-.shell.handoff .restore,
 .shell.handoff .file {
+  visibility: hidden;
+}
+
+.shell.handoff.settled .title,
+.shell.handoff.settled .restore,
+.shell.handoff.settled .rotate {
   visibility: hidden;
 }
 
@@ -1396,8 +1582,10 @@ function stopStream(target) {
 }
 
 .shutter[data-mode='unavailable'] .shutter-ring,
-.shutter.invalid .shutter-ring {
+.shutter.invalid .shutter-ring,
+.shutter.rotating .shutter-ring {
   border-color: rgb(84 197 39 / 40%);
+  transition: none;
 }
 
 .shutter[data-mode='working'] .shutter-ring {
@@ -1464,7 +1652,8 @@ function stopStream(target) {
 }
 
 .shutter[data-mode='unavailable'] .shutter-core,
-.shutter.invalid .shutter-core {
+.shutter.invalid .shutter-core,
+.shutter.rotating .shutter-core {
   background: var(--white-disabled);
 }
 
@@ -1473,11 +1662,15 @@ function stopStream(target) {
   background: var(--white);
 }
 
-.shutter[data-mode='confirm'] .shutter-core {
-  transition: background-color 180ms ease-in-out;
+.shutter[data-mode='confirm'] .shutter-ring,
+.shutter[data-mode='confirm'] .shutter-core,
+.shutter[data-mode='retry'] .shutter-ring {
+  transition: none;
 }
 
-.shutter.invalid[data-mode='confirm'] .shutter-core {
+.shutter.invalid[data-mode='confirm'] .shutter-core,
+.shutter.rotating[data-mode='confirm'] .shutter-core,
+.shutter.rotating[data-mode='retry'] .shutter-core {
   background: var(--white-disabled);
 }
 

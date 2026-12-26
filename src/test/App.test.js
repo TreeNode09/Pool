@@ -104,7 +104,7 @@ async function openAlbumConfirm(wrapper) {
   await wrapper.get('button').trigger('click')
   await flushPromises()
   await vi.waitFor(() => {
-    expect(wrapper.get('.album').attributes('aria-label')).toBe('相册')
+    expect(wrapper.get('.album').attributes('aria-label')).toBe('打开')
   })
   const input = wrapper.get('input[type=file]')
   const file = new File(['sample'], 'table.png', { type: 'image/png' })

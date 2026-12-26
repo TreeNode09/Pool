@@ -2,6 +2,15 @@ export function cornersFromSides(sides) {
   return sides.map((side) => [side.start[0], side.start[1]])
 }
 
+export function fullImageSides(width, height) {
+  return sidesFromCorners([
+    [0, 0],
+    [width, 0],
+    [width, height],
+    [0, height],
+  ])
+}
+
 export function sidesFromCorners(corners, previousSides = []) {
   return corners.map((start, index) => ({
     start: [start[0], start[1]],
@@ -21,6 +30,17 @@ export function clampPoint(point, width, height) {
     Math.min(width, Math.max(0, point[0])),
     Math.min(height, Math.max(0, point[1])),
   ]
+}
+
+export function rotatePointCCW(point, width) {
+  return [point[1], width - point[0]]
+}
+
+export function rotateSidesCCW(sides, width) {
+  return sidesFromCorners(
+    cornersFromSides(sides).map((point) => rotatePointCCW(point, width)),
+    sides,
+  )
 }
 
 export function isBowtie(corners) {

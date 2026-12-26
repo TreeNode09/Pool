@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  fullImageSides,
   isBowtie,
   isConvexQuad,
   moveCorner,
+  rotateSidesCCW,
   settleCorners,
   sidesFromCorners,
 } from '../detect/quad-edit.js'
@@ -35,5 +37,16 @@ describe('quad edit geometry', () => {
     expect(moved[0].start).toEqual([50, 36])
     expect(moved[3].end).toEqual([50, 36])
     expect(moved[1].start).toEqual([160, 30])
+  })
+
+  it('builds a fallback quad that covers the whole image', () => {
+    const sides = fullImageSides(200, 150)
+    expect(sides.map((side) => side.start)).toEqual([[0, 0], [200, 0], [200, 150], [0, 150]])
+    expect(isConvexQuad(sides.map((side) => side.start))).toBe(true)
+  })
+
+  it('rotates table corners counterclockwise with the image', () => {
+    const sides = rotateSidesCCW(sidesFromCorners(CONVEX), 200)
+    expect(sides.map((side) => side.start)).toEqual([[30, 160], [30, 40], [120, 40], [120, 160]])
   })
 })

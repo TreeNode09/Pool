@@ -6,7 +6,7 @@
 npm test
 ```
 
-`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
+`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。`photo-layout.test.js` 检查相册图长边缩放。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
 
 ## `capture-nav.test.js`
 
@@ -32,46 +32,47 @@ npm test
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
 | returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，不显示相册按钮，通知 Worker 取消当前任务，晚到的台面结果不再改页面 |
-| shows a retry button when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 显示“没有找到台面”，按钮变成重试，不显示相册按钮，不进入确认页 |
+| opens the confirm page with a full-image box when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 进入确认页，检测框是整图矩形，标题是“调整选框”，确认后球检测使用这四个角 |
 | shows the table detection error when locating an album table throws | 相册检测台面 | 台面检测抛出异常 | 台面检测失败 | 显示“台面检测失败”，按钮变成重试 |
-| keeps the album photo after a missing-table notice disappears | 相册未找到台面 | 失败文案正在显示 | 等待提示自动消失 | 文案消失，仍停在这张相册图，按钮保持重试 |
-| detects the table again after an album missing-table retry | 相册未找到台面 | 按钮是重试 | 点重试 | 重新检测台面；找到后进入确认页 |
-| returns an album missing-table page to the home page | 相册未找到台面 | 失败提示或重试按钮已显示 | 点返回 | 发出回到首页的事件 |
-| shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头，不显示相册按钮 |
+| returns an album fallback confirm page to the home page | 相册确认 | 未找到台面，已显示整图兜底框 | 点返回 | 发出回到首页的事件 |
+| scales an album photo down when its long edge exceeds 2560 | 相册检测台面 | 选入长边超过 2560 的图 | 开始台面检测 | 识别使用的画布长边是 2560，并保持原图比例 |
+| shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头，标题是“调整选框”，不显示相册按钮 |
 | uses the edited table corners when confirming after a drag | 相册确认 | 检测框已显示 | 拖动一个顶点后点确认 | 球检测使用拖动后的台面角点 |
 | disables confirm while the table quad is concave | 相册确认 | 检测框已显示 | 把顶点拖成凹四边形 | 确认按钮变灰且不可用，箭头还在，不开始球检测 |
-| shows the restore button on the confirm page | 相册确认 | 检测框已显示 | 进入确认页 | 左下角显示复原按钮，不显示相册按钮 |
-| restores the original table corners without detecting again | 相册确认 | 检测框已显示 | 拖动一个顶点后点复原，再点确认 | 球检测使用最初保存的台面角点，台面检测只跑过一次 |
-| re-enables confirm after restoring a concave table quad | 相册确认 | 检测框已拖成凹四边形，确认按钮不可用 | 点复原 | 检测框回到最初位置，确认按钮重新可用 |
+| shows the restore button on the confirm page | 相册确认 | 检测框已显示 | 进入确认页 | 左下角显示重置，右下角显示旋转，不显示相册按钮 |
+| restores the original table corners without detecting again | 相册确认 | 检测框已显示 | 拖动一个顶点后点重置，再点确认 | 球检测使用最初保存的台面角点，台面检测只跑过一次 |
+| rotates the photo and table corners counterclockwise | 相册确认 | 检测框已显示 | 点旋转后点确认 | 先播放旋转动画且不显示拖动手柄，快门、重置和旋转立刻变灰且不播过渡，结束后照片和台面角点一起逆时针转 90 度，球检测使用旋转后的图和角点 |
+| re-enables confirm after restoring a concave table quad | 相册确认 | 检测框已拖成凹四边形，确认按钮不可用 | 点重置 | 检测框回到最初位置，确认按钮重新可用 |
 | returns an album confirm page to the home page | 相册确认 | 检测框已显示，按钮是确认 | 点返回 | 发出回到首页的事件 |
 | cancels ball detection during the start animation and stays on confirm | 相册确认 | 已点确认，开始检测动画还没结束，识别尚未返回 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回首页，也不进入结果页 |
+| keeps restore and rotate visible but disabled while ball detection runs | 相册确认 | 球检测算法已经开始运行 | 点重置和旋转 | 标题开始淡出，重置和旋转还在但不可用，识别继续进行 |
 | cancels ball detection after recognition has started and stays on confirm | 相册确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回首页，也不进入结果页 |
+| rotates the photo after ball detection was cancelled | 相册确认 | 球检测已被返回打断，按钮回到确认 | 点旋转后点确认 | 照片仍显示，并按逆时针转 90 度后进入球检测 |
 | ignores a late recognition result after detection was cancelled | 相册确认 | 球检测已开始，随后被返回打断 | 晚到的识别成功结果 | 仍停在确认页，不发出进入结果页的事件 |
 | ignores a late recognition error after detection was cancelled | 相册确认 | 球检测已开始，随后被返回打断 | 晚到的识别异常 | 仍停在确认页，不显示失败文案，也不进入结果页 |
-| shows a retry button when ball detection throws | 相册确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，按钮变成重试，不进入结果页 |
+| shows a retry button when ball detection throws | 相册确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，按钮变成重试，标题、重置和旋转按钮仍在，不进入结果页 |
 | shows the recognition message when ball detection returns a failure | 相册确认 | 已点确认，球检测返回失败结果 | 识别返回“没有找到台面” | 显示这条失败文案，按钮变成重试，不进入结果页 |
-| keeps the album photo after a ball detection failure notice disappears | 相册未识别成功 | 球检测已失败，失败文案正在显示 | 等待提示自动消失 | 文案消失，仍停在这张相册图，按钮保持重试 |
+| keeps the album photo after a ball detection failure notice disappears | 相册未识别成功 | 球检测已失败，失败文案正在显示 | 等待提示自动消失 | 文案消失，仍停在这张相册图，按钮保持重试，标题、重置和旋转按钮仍在 |
 | runs ball detection again after an album ball detection failure | 相册未识别成功 | 球检测失败后，按钮是重试 | 点重试 | 再次运行球检测，不重新检测台面 |
 | opens the result page after album ball detection finds balls | 相册确认 | 已点确认，球检测找到球 | 识别成功 | 发出进入结果页的事件 |
 | opens an empty result page when album ball detection finds no balls | 相册确认 | 已点确认，球检测没有找到球 | 识别成功且球数为 0 | 仍然发出进入结果页的事件 |
 | cancels the finish animation and stays on confirm | 相册确认 | 球检测已成功，完成动画进行中 | 点返回 | 停在确认页，不回首页 |
-| cancels the collapse animation and stays on confirm | 相册确认 | 球检测已成功，收缩动画进行中 | 点返回 | 停在确认页，不回首页 |
+| cancels the collapse animation and stays on confirm | 相册确认 | 球检测已成功，收缩动画进行中 | 点返回 | 标题、重置和旋转开始消失，点返回后停在确认页，不回首页 |
 | closes the result handoff when finishing is interrupted | 结果页交接 | 结果页已打开，完成动画尚未结束 | 点返回 | 发出关闭结果页的事件，并回到确认 |
-| returns from the result handoff to the confirm page | 结果页交接 | 球检测和按钮动画都已结束 | 结果页交还拍照页 | 仍停在确认页，按钮是确认 |
+| returns from the result handoff to the confirm page | 结果页交接 | 球检测和按钮动画都已结束 | 结果页交还拍照页 | 仍停在确认页，标题、重置和旋转立刻恢复，按钮是确认 |
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
-| shows the shutter after the camera stream is ready | 拍照取景 | 假摄像头已经就绪 | 进入拍照页 | 显示取景画面，按钮是拍照，左下角是相册 |
+| shows the shutter after the camera stream is ready | 拍照取景 | 假摄像头已经就绪 | 进入拍照页 | 显示取景画面，按钮是拍照，左下角是带文字的打开按钮 |
 | emits a photo when an album image is chosen on the camera page | 拍照取景 | 实时取景 | 从相册选入一张图 | 发出选图事件，交给上层切换到相册图 |
 | returns the live camera to the home page | 拍照取景 | 实时取景，未拍照 | 点返回 | 发出回到首页的事件 |
 | shows an error when the camera cannot be opened | 拍照取景 | 打开摄像头失败 | 进入拍照页 | 显示“无法使用摄像头”，快门不可用，外圈是半透明绿色 |
 | finds a table after pressing the camera shutter | 拍照取景 | 摄像头已就绪 | 按快门且找到台面 | 进入确认页，按钮是确认箭头，不显示相册按钮 |
 | returns a camera table search to the live camera | 拍照检测台面 | 已拍到照片，正在找台面 | 点返回 | 回到取景，通知 Worker 取消当前任务，不回首页 |
-| returns a camera missing-table page to the live camera | 拍照未找到台面 | 失败文案正在显示 | 点返回 | 回到取景，不回首页 |
-| returns to live after a camera missing-table notice disappears | 拍照未找到台面 | 失败文案正在显示 | 等待提示自动消失 | 文案消失，自动回到取景 |
+| opens the confirm page with a full-image box when a camera photo has no table | 拍照检测台面 | 静图上没有找到台面 | 台面检测结束 | 进入确认页，标题是“调整选框”；点返回回到取景 |
 | returns a camera confirm page to the live camera | 拍照确认 | 检测框已显示，按钮是确认 | 点返回 | 回到取景，方便重拍 |
 | cancels camera ball detection and stays on confirm | 拍照确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回取景，也不进入结果页 |
-| shows a retry button when camera ball detection throws | 拍照确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，按钮变成重试 |
+| shows a retry button when camera ball detection throws | 拍照确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，按钮变成重试，标题、重置和旋转按钮仍在 |
 | opens the result page after camera ball detection succeeds | 拍照确认 | 已点确认，球检测成功 | 识别成功 | 发出进入结果页的事件 |
 
 ## `quad-edit.test.js`
@@ -84,6 +85,17 @@ npm test
 | marks a concave quad as invalid | 无界面 | 有一个角凹进去 | 检查形状 | 判定为无效，且不是 8 字形 |
 | uncrosses a bowtie into a simple quad | 无界面 | 四边形交叉成 8 字形 | 松手后的纠正 | 交叉消失，并得到凸四边形 |
 | moves one corner without changing the others | 无界面 | 已有四个角 | 移动其中一个角 | 只有这个角和相邻边端点改变 |
+| builds a fallback quad that covers the whole image | 无界面 | 图像宽高已知 | 生成兜底四边形 | 四个角分别落在图像四角，并且是凸四边形 |
+| rotates table corners counterclockwise with the image | 无界面 | 已有四个角和图像宽度 | 逆时针旋转 90 度 | 每个角按新图像坐标变换，边的顺序保持不变 |
+
+## `photo-layout.test.js`
+
+检查相册图进入检测前的尺寸：长边不超过 2560 时保持原尺寸，超过时按比例缩小。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| keeps images whose long edge is within the limit | 无界面 | 长边不超过 2560 | 计算目标尺寸 | 宽高不变 |
+| scales the long edge down to 2560 and keeps the aspect ratio | 无界面 | 长边超过 2560 | 计算目标尺寸 | 长边变成 2560，宽高比不变 |
 
 ## `worker-client.test.js`
 
