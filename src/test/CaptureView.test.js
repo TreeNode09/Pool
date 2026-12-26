@@ -2,6 +2,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CaptureView from '../pages/CaptureView.vue'
 import { openCamera } from '../camera.js'
+import { fittedPhotoRect, PHOTO_INSET } from '../render/photo-layout.js'
 
 const recognize = vi.fn()
 const locateTable = vi.fn()
@@ -75,6 +76,8 @@ function stubBrowser() {
     restore() {},
     arc() {},
     clip() {},
+    translate() {},
+    rotate() {},
   })
   HTMLElement.prototype.getBoundingClientRect = () => ({
     left: 0,
@@ -128,9 +131,17 @@ async function mountAlbumMissingTable() {
   })
   await flushPromises()
   await vi.waitFor(() => {
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
   })
   return wrapper
+}
+
+function albumPoint(imageX, imageY) {
+  const rect = fittedPhotoRect(200, 150, 320, 420, PHOTO_INSET, 320)
+  return {
+    clientX: rect.x + (imageX / 200) * rect.width,
+    clientY: rect.y + (imageY / 150) * rect.height,
+  }
 }
 
 async function mountCamera() {
@@ -176,10 +187,39 @@ describe('CaptureView interrupt', () => {
     vi.restoreAllMocks()
   })
 
+  it('scales an album photo down when its long edge exceeds 2560', async () => {
+    locateTable.mockImplementation((canvas) => {
+      expect(canvas.width).toBe(2560)
+      expect(canvas.height).toBe(640)
+      return [
+        { start: [40, 30], end: [160, 30], kind: 'wood' },
+        { start: [160, 30], end: [160, 120], kind: 'wood' },
+        { start: [160, 120], end: [40, 120], kind: 'wood' },
+        { start: [40, 120], end: [40, 30], kind: 'wood' },
+      ]
+    })
+    const wrapper = mount(CaptureView, {
+      props: {
+        photo: {
+          url: 'blob:sample',
+          image: { naturalWidth: 5120, naturalHeight: 1280 },
+        },
+      },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    })
+    expect(locateTable).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('shows the confirm button after an album photo finds a table', async () => {
     const wrapper = await mountAlbum()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
     expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.notice').exists()).toBe(false)
     wrapper.unmount()
@@ -190,17 +230,20 @@ describe('CaptureView interrupt', () => {
     const wrapper = await mountAlbum()
     await flushPromises()
     const overlay = wrapper.get('.overlay')
-    await overlay.trigger('pointerdown', { clientX: 64, clientY: 138, pointerId: 1 })
-    await overlay.trigger('pointermove', { clientX: 80, clientY: 150, pointerId: 1 })
-    await overlay.trigger('pointerup', { clientX: 80, clientY: 150, pointerId: 1 })
+    const start = albumPoint(40, 30)
+    const end = { clientX: start.clientX + 16, clientY: start.clientY + 12 }
+    await overlay.trigger('pointerdown', { ...start, pointerId: 1 })
+    await overlay.trigger('pointermove', { ...end, pointerId: 1 })
+    await overlay.trigger('pointerup', { ...end, pointerId: 1 })
     await confirmAlbum(wrapper)
     await vi.waitFor(() => {
       expect(recognize).toHaveBeenCalled()
     })
 
+    const rect = fittedPhotoRect(200, 150, 320, 420, PHOTO_INSET, 320)
     const sides = recognize.mock.calls[0][2]
-    expect(sides[0].start[0]).toBeCloseTo(50, 0)
-    expect(sides[0].start[1]).toBeCloseTo(37.5, 0)
+    expect(sides[0].start[0]).toBeCloseTo(40 + 16 / (rect.width / 200), 0)
+    expect(sides[0].start[1]).toBeCloseTo(30 + 12 / (rect.height / 150), 0)
     wrapper.unmount()
   })
 
@@ -208,9 +251,11 @@ describe('CaptureView interrupt', () => {
     const wrapper = await mountAlbum()
     await flushPromises()
     const overlay = wrapper.get('.overlay')
-    await overlay.trigger('pointerdown', { clientX: 256, clientY: 138, pointerId: 1 })
-    await overlay.trigger('pointermove', { clientX: 144, clientY: 202, pointerId: 1 })
-    await overlay.trigger('pointerup', { clientX: 144, clientY: 202, pointerId: 1 })
+    const start = albumPoint(160, 30)
+    const end = { clientX: start.clientX - 100, clientY: start.clientY + 64 }
+    await overlay.trigger('pointerdown', { ...start, pointerId: 1 })
+    await overlay.trigger('pointermove', { ...end, pointerId: 1 })
+    await overlay.trigger('pointerup', { ...end, pointerId: 1 })
     await flushPromises()
 
     expect(wrapper.get('.shutter').element.disabled).toBe(true)
@@ -224,7 +269,10 @@ describe('CaptureView interrupt', () => {
 
   it('shows the restore button on the confirm page', async () => {
     const wrapper = await mountAlbum()
-    expect(wrapper.get('.restore').attributes('aria-label')).toBe('复原')
+    expect(wrapper.get('.restore').attributes('aria-label')).toBe('重置')
+    expect(wrapper.get('.restore').text()).toBe('重置')
+    expect(wrapper.get('.rotate').attributes('aria-label')).toBe('旋转')
+    expect(wrapper.get('.rotate').text()).toBe('旋转')
     expect(wrapper.find('.album').exists()).toBe(false)
     wrapper.unmount()
   })
@@ -234,9 +282,11 @@ describe('CaptureView interrupt', () => {
     const wrapper = await mountAlbum()
     await flushPromises()
     const overlay = wrapper.get('.overlay')
-    await overlay.trigger('pointerdown', { clientX: 64, clientY: 138, pointerId: 1 })
-    await overlay.trigger('pointermove', { clientX: 80, clientY: 150, pointerId: 1 })
-    await overlay.trigger('pointerup', { clientX: 80, clientY: 150, pointerId: 1 })
+    const start = albumPoint(40, 30)
+    const end = { clientX: start.clientX + 16, clientY: start.clientY + 12 }
+    await overlay.trigger('pointerdown', { ...start, pointerId: 1 })
+    await overlay.trigger('pointermove', { ...end, pointerId: 1 })
+    await overlay.trigger('pointerup', { ...end, pointerId: 1 })
     await wrapper.get('.restore').trigger('click')
     await confirmAlbum(wrapper)
     await vi.waitFor(() => {
@@ -250,13 +300,48 @@ describe('CaptureView interrupt', () => {
     wrapper.unmount()
   })
 
+  it('rotates the photo and table corners counterclockwise', async () => {
+    recognize.mockResolvedValue({
+      ...TABLE_RESULT,
+      imageWidth: 150,
+      imageHeight: 200,
+      corners: [[30, 160], [30, 40], [120, 40], [120, 160]],
+    })
+    const wrapper = await mountAlbum()
+    await wrapper.get('.rotate').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.shell').classes()).toContain('snap')
+    expect(wrapper.get('.shutter').classes()).toContain('rotating')
+    expect(wrapper.get('.restore').element.disabled).toBe(true)
+    expect(wrapper.get('.rotate').element.disabled).toBe(true)
+    await vi.waitFor(() => {
+      expect(wrapper.get('.overlay').classes()).toContain('editable')
+    })
+    await confirmAlbum(wrapper)
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+
+    const canvas = recognize.mock.calls[0][0]
+    const sides = recognize.mock.calls[0][2]
+    expect(canvas.width).toBe(150)
+    expect(canvas.height).toBe(200)
+    expect(sides[0].start).toEqual([30, 160])
+    expect(sides[1].start).toEqual([30, 40])
+    expect(sides[2].start).toEqual([120, 40])
+    expect(sides[3].start).toEqual([120, 160])
+    wrapper.unmount()
+  })
+
   it('re-enables confirm after restoring a concave table quad', async () => {
     const wrapper = await mountAlbum()
     await flushPromises()
     const overlay = wrapper.get('.overlay')
-    await overlay.trigger('pointerdown', { clientX: 256, clientY: 138, pointerId: 1 })
-    await overlay.trigger('pointermove', { clientX: 144, clientY: 202, pointerId: 1 })
-    await overlay.trigger('pointerup', { clientX: 144, clientY: 202, pointerId: 1 })
+    const start = albumPoint(160, 30)
+    const end = { clientX: start.clientX - 100, clientY: start.clientY + 64 }
+    await overlay.trigger('pointerdown', { ...start, pointerId: 1 })
+    await overlay.trigger('pointermove', { ...end, pointerId: 1 })
+    await overlay.trigger('pointerup', { ...end, pointerId: 1 })
     await flushPromises()
     expect(wrapper.get('.shutter').element.disabled).toBe(true)
 
@@ -334,6 +419,10 @@ describe('CaptureView interrupt', () => {
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('working')
+    expect(wrapper.get('.shell').classes()).toContain('detecting')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    expect(wrapper.get('.restore').element.disabled).toBe(true)
+    expect(wrapper.get('.rotate').element.disabled).toBe(true)
 
     await wrapper.get('.back').trigger('click')
     await flushPromises()
@@ -343,6 +432,22 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
     expect(cancelDetectWork).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('keeps restore and rotate visible but disabled while ball detection runs', async () => {
+    recognize.mockImplementation(() => new Promise(() => {}))
+    const wrapper = await mountAlbum()
+    await confirmAlbum(wrapper)
+
+    expect(wrapper.get('.shell').classes()).toContain('detecting')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    expect(wrapper.get('.restore').element.disabled).toBe(true)
+    expect(wrapper.get('.rotate').element.disabled).toBe(true)
+    await wrapper.get('.restore').trigger('click')
+    await wrapper.get('.rotate').trigger('click')
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('working')
+    expect(recognize).toHaveBeenCalledTimes(1)
     wrapper.unmount()
   })
 
@@ -359,6 +464,35 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
     expect(cancelDetectWork).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('rotates the photo after ball detection was cancelled', async () => {
+    recognize.mockImplementation(() => new Promise(() => {}))
+    const wrapper = await mountAlbum()
+    await confirmAlbum(wrapper)
+    await wrapper.get('.back').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('.rotate').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.overlay').classes()).toContain('editable')
+    })
+
+    recognize.mockReset()
+    recognize.mockResolvedValue({
+      ...TABLE_RESULT,
+      imageWidth: 150,
+      imageHeight: 200,
+    })
+    await confirmAlbum(wrapper)
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+    const canvas = recognize.mock.calls[0][0]
+    expect(canvas.width).toBe(150)
+    expect(canvas.height).toBe(200)
     wrapper.unmount()
   })
 
@@ -385,6 +519,10 @@ describe('CaptureView interrupt', () => {
     await vi.waitFor(() => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('collapsing')
     })
+    expect(wrapper.get('.shell').classes()).toContain('leaving')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    expect(wrapper.get('.restore').element.disabled).toBe(true)
+    expect(wrapper.get('.rotate').element.disabled).toBe(true)
 
     await wrapper.get('.back').trigger('click')
     await flushPromises()
@@ -422,6 +560,10 @@ describe('CaptureView interrupt', () => {
     await wrapper.setProps({ handoff: false })
     await flushPromises()
 
+    expect(wrapper.get('.shell').classes()).toContain('snap')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    expect(wrapper.get('.restore').element.disabled).toBe(false)
+    expect(wrapper.get('.rotate').element.disabled).toBe(false)
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
     wrapper.unmount()
@@ -466,6 +608,9 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.notice').text()).toBe('识别失败')
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    expect(wrapper.get('.restore').attributes('aria-label')).toBe('重置')
+    expect(wrapper.get('.rotate').attributes('aria-label')).toBe('旋转')
     expect(wrapper.emitted('result')).toBeUndefined()
     wrapper.unmount()
   })
@@ -499,6 +644,8 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.find('.notice').exists()).toBe(false)
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    expect(wrapper.find('.restore').exists()).toBe(true)
     expect(wrapper.emitted('back')).toBeUndefined()
     expect(wrapper.emitted('result')).toBeUndefined()
     wrapper.unmount()
@@ -527,14 +674,24 @@ describe('CaptureView interrupt', () => {
     wrapper.unmount()
   })
 
-  it('shows a retry button when an album photo has no table', async () => {
+  it('opens the confirm page with a full-image box when an album photo has no table', async () => {
+    recognize.mockResolvedValue(TABLE_RESULT)
     const wrapper = await mountAlbumMissingTable()
 
-    expect(wrapper.get('.notice').text()).toBe('没有找到台面')
-    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
+    expect(wrapper.find('.notice').exists()).toBe(false)
+    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
     expect(wrapper.find('.album').exists()).toBe(false)
-    expect(wrapper.find('.shutter-retry').exists()).toBe(true)
-    expect(wrapper.emitted('result')).toBeUndefined()
+    expect(wrapper.find('.restore').exists()).toBe(true)
+    await confirmAlbum(wrapper)
+    await vi.waitFor(() => {
+      expect(recognize).toHaveBeenCalled()
+    })
+    const sides = recognize.mock.calls[0][2]
+    expect(sides[0].start).toEqual([0, 0])
+    expect(sides[1].start).toEqual([200, 0])
+    expect(sides[2].start).toEqual([200, 150])
+    expect(sides[3].start).toEqual([0, 150])
     wrapper.unmount()
   })
 
@@ -557,33 +714,7 @@ describe('CaptureView interrupt', () => {
     wrapper.unmount()
   })
 
-  it('keeps the album photo after a missing-table notice disappears', async () => {
-    const wrapper = await mountAlbumMissingTable()
-    await new Promise((resolve) => setTimeout(resolve, 700))
-    await flushPromises()
-
-    expect(wrapper.find('.notice').exists()).toBe(false)
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
-    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
-    expect(wrapper.emitted('back')).toBeUndefined()
-    wrapper.unmount()
-  })
-
-  it('detects the table again after an album missing-table retry', async () => {
-    const wrapper = await mountAlbumMissingTable()
-    locateTable.mockReturnValue(TABLE_SIDES)
-    await wrapper.get('.shutter').trigger('click')
-    await flushPromises()
-    await vi.waitFor(() => {
-      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-    })
-
-    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('确认')
-    expect(wrapper.emitted('result')).toBeUndefined()
-    wrapper.unmount()
-  })
-
-  it('returns an album missing-table page to the home page', async () => {
+  it('returns an album fallback confirm page to the home page', async () => {
     const wrapper = await mountAlbumMissingTable()
     await wrapper.get('.back').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
@@ -633,7 +764,9 @@ describe('CaptureView camera', () => {
   it('shows the shutter after the camera stream is ready', async () => {
     const wrapper = await mountCamera()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('ready')
-    expect(wrapper.get('.album').attributes('aria-label')).toBe('相册')
+    expect(wrapper.get('.album').attributes('aria-label')).toBe('打开')
+    expect(wrapper.get('.album').text()).toBe('打开')
+    expect(wrapper.find('.title').exists()).toBe(false)
     expect(wrapper.find('video').exists()).toBe(true)
     wrapper.unmount()
   })
@@ -704,39 +837,22 @@ describe('CaptureView camera', () => {
     wrapper.unmount()
   })
 
-  it('returns a camera missing-table page to the live camera', async () => {
+  it('opens the confirm page with a full-image box when a camera photo has no table', async () => {
     locateTable.mockReturnValue(null)
     const wrapper = await mountCamera()
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
-      expect(wrapper.find('.notice').exists()).toBe(true)
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
     })
 
-    expect(wrapper.get('.notice').text()).toBe('没有找到台面')
+    expect(wrapper.find('.notice').exists()).toBe(false)
+    expect(wrapper.get('.title').text()).toBe('调整选框')
     await wrapper.get('.back').trigger('click')
     await flushPromises()
 
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
     expect(wrapper.emitted('back')).toBeUndefined()
-    wrapper.unmount()
-  })
-
-  it('returns to live after a camera missing-table notice disappears', async () => {
-    locateTable.mockReturnValue(null)
-    const wrapper = await mountCamera()
-    await wrapper.get('.shutter').trigger('click')
-    await flushPromises()
-    await vi.waitFor(() => {
-      expect(wrapper.find('.notice').exists()).toBe(true)
-    })
-
-    await new Promise((resolve) => setTimeout(resolve, 700))
-    await flushPromises()
-
-    expect(wrapper.find('.notice').exists()).toBe(false)
-    expect(wrapper.get('.shutter').attributes('aria-label')).toBe('拍照')
-    expect(wrapper.get('.shutter').element.disabled).toBe(false)
     wrapper.unmount()
   })
 
@@ -781,6 +897,9 @@ describe('CaptureView camera', () => {
     expect(wrapper.get('.notice').text()).toBe('识别失败')
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('retry')
     expect(wrapper.get('.shutter').attributes('aria-label')).toBe('重试')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    expect(wrapper.get('.restore').attributes('aria-label')).toBe('重置')
+    expect(wrapper.get('.rotate').attributes('aria-label')).toBe('旋转')
     wrapper.unmount()
   })
 

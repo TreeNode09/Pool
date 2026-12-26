@@ -29,6 +29,7 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { fittedPhotoRect, PHOTO_INSET } from '../render/photo-layout.js'
 import { solveAlignedPose } from '../render/pose.js'
 import { poseTransform } from '../render/table-view.js'
 
@@ -42,7 +43,6 @@ const canvasEl = ref(null)
 const photoEl = ref(null)
 const scanEl = ref(null)
 const errorText = ref('')
-
 const HOLD_MS = 80
 const SCAN_MS = 1100
 const MOVE_MS = 1100
@@ -158,7 +158,14 @@ function start(canvas, photoCanvas, scanLine, shot) {
     const move = elapsed <= scanEnd ? 0 : Math.min(1, (elapsed - scanEnd) / MOVE_MS)
     const eased = move === 0 || move === 1 ? move : easeOutCubic(move)
     revealScan(canvas, scanLine, scan)
-    const photoRect = contain(frame.cssWidth, frame.cssHeight, imageAspect)
+    const photoRect = fittedPhotoRect(
+      result.imageWidth,
+      result.imageHeight,
+      frame.cssWidth,
+      frame.cssHeight,
+      PHOTO_INSET,
+      frame.cssWidth,
+    )
     const fullRect = { x: 0, y: 0, width: frame.cssWidth, height: frame.cssHeight }
     const viewRect = lerpRect(photoRect, fullRect, eased)
     drawPhoto(photoCanvas, shot, photoRect, frame)
@@ -302,18 +309,6 @@ function resize(renderer) {
     renderer.setSize(cssWidth, cssHeight, false)
   }
   return { cssWidth, cssHeight, bufferWidth, bufferHeight }
-}
-
-function contain(frameWidth, frameHeight, imageAspect) {
-  const frameAspect = frameWidth / frameHeight
-  const width = frameAspect > imageAspect ? frameHeight * imageAspect : frameWidth
-  const height = frameAspect > imageAspect ? frameHeight : frameWidth / imageAspect
-  return {
-    x: (frameWidth - width) / 2,
-    y: (frameHeight - height) / 2,
-    width,
-    height,
-  }
 }
 
 function lerpRect(from, to, amount) {
