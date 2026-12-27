@@ -517,6 +517,10 @@ function disposeObject(object) {
   -webkit-tap-highlight-color: transparent;
 }
 
+.back:active {
+  opacity: 0.7;
+}
+
 .back svg {
   width: 1.5rem;
   height: 1.5rem;

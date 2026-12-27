@@ -110,6 +110,10 @@ button:disabled {
   opacity: 0.6;
 }
 
+button:active:not(:disabled) {
+  opacity: 0.8;
+}
+
 .debug-toggle {
   display: flex;
   align-items: center;
