@@ -13,21 +13,29 @@ ort.env.wasm.wasmPaths = {
 }
 
 let pending = null
-let loadedUrl = ''
+let loadedKey = ''
 
-export function preloadModel(url = SNOOKER.modelUrl) {
-  if (pending && loadedUrl === url) return pending
-  loadedUrl = url
-  pending = openSession(url).catch((error) => {
+export function configureOrtWasm(wasmBytes) {
+  const url = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }))
+  ort.env.wasm.wasmPaths = {
+    'ort-wasm-simd.wasm': url,
+  }
+}
+
+export function preloadModel(source = SNOOKER.modelUrl) {
+  const key = typeof source === 'string' ? source : SNOOKER.modelUrl
+  if (pending && loadedKey === key) return pending
+  loadedKey = key
+  pending = openSession(source).catch((error) => {
     pending = null
-    loadedUrl = ''
+    loadedKey = ''
     throw error
   })
   return pending
 }
 
-async function openSession(url) {
-  const session = await ort.InferenceSession.create(url, {
+async function openSession(source) {
+  const session = await ort.InferenceSession.create(source, {
     executionProviders: ['wasm'],
     graphOptimizationLevel: 'all',
   })

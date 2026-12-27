@@ -10,6 +10,14 @@ vi.mock('../opencv.js', () => ({
   waitForOpencv: () => Promise.resolve(),
 }))
 
+vi.mock('../load/runtime-assets.js', () => ({
+  subscribeLoadProgress: (listener) => {
+    listener({ loaded: 1, total: 1 })
+    return () => {}
+  },
+  loadRuntimeAssets: () => Promise.resolve({}),
+}))
+
 vi.mock('../detect/worker-client.js', () => ({
   startDetectWorker: () => Promise.resolve(),
   locateTable: (...args) => locateTable(...args),

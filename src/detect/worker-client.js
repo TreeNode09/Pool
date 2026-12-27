@@ -1,3 +1,5 @@
+import { loadRuntimeAssets } from '../load/runtime-assets.js'
+
 let worker = null
 let nextId = 1
 let ready = null
@@ -28,6 +30,7 @@ export function cancelDetectWork() {
 }
 
 async function boot() {
+  const assets = await loadRuntimeAssets()
   worker = new Worker(new URL('./detect-worker.js', import.meta.url), { type: 'module' })
   worker.onmessage = (event) => {
     const message = event.data
@@ -53,19 +56,27 @@ async function boot() {
     pending.clear()
     ready = null
   }
-  await request('init')
+
+  const opencvWasm = assets.opencvWasm.slice(0)
+  const ortWasm = assets.ortWasm.slice(0)
+  const model = assets.model.slice(0)
+  await request('init', null, {
+    opencvJs: assets.opencvJs,
+    opencvWasm,
+    ortWasm,
+    model,
+  }, undefined, [opencvWasm, ortWasm, model])
 }
 
-function request(type, canvas, extra = {}, onTiming) {
+function request(type, canvas, extra = {}, onTiming, transfer = []) {
   const id = nextId++
   const payload = { id, type, ...extra }
-  const transfer = []
   if (canvas) {
     const image = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, canvas.width, canvas.height)
     payload.width = canvas.width
     payload.height = canvas.height
     payload.buffer = image.data.buffer
-    transfer.push(payload.buffer)
+    transfer = [...transfer, payload.buffer]
   }
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject, onTiming })

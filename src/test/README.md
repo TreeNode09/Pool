@@ -6,7 +6,7 @@
 npm test
 ```
 
-`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。`photo-layout.test.js` 检查相册图长边缩放。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
+`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`runtime-assets.test.js` 检查运行时文件只下载一次，并报告字节进度。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。`photo-layout.test.js` 检查相册图长边缩放。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
 
 ## `capture-nav.test.js`
 
@@ -99,11 +99,19 @@ npm test
 
 ## `worker-client.test.js`
 
-用假 Worker 代替真实识别线程。主线程发出识别任务后发送取消，Worker 回 `cancelled` 时，这次识别的 Promise 应被拒绝。
+用假 Worker 代替真实识别线程。启动时主线程把已经下载好的 OpenCV、ORT WASM 和模型字节交给 Worker。主线程发出识别任务后发送取消，Worker 回 `cancelled` 时，这次识别的 Promise 应被拒绝。
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
-| posts a cancel message and rejects the running recognition | 无界面 | 识别任务已发给假 Worker | 调用取消，假 Worker 回报已取消 | 主线程发出 cancel 消息，这次识别以取消结束 |
+| posts a cancel message and rejects the running recognition | 无界面 | 识别任务已发给假 Worker | 调用取消，假 Worker 回报已取消 | 初始化消息带上 OpenCV WASM、ORT WASM 和模型字节。主线程发出 cancel 消息，这次识别以取消结束 |
+
+## `runtime-assets.test.js`
+
+模拟运行时文件和 `icons` 目录下全部文件的分块下载。同一轮加载里每个文件只请求一次，进度按已收到的字节增加，结束时已下载字节等于总字节。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| downloads each runtime file once and reports byte progress | 无界面 | 运行时文件尚未下载 | 连续两次开始加载，并订阅进度 | `opencv.js`、`opencv_js.wasm`、ORT WASM、模型和 `icons` 下每个文件各请求一次，中途进度大于 0 且小于总量，结束时进度走完 |
 
 ## `App.test.js`
 

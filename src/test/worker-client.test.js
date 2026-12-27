@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('../load/runtime-assets.js', () => ({
+  loadRuntimeAssets: () => Promise.resolve({
+    opencvJs: '',
+    opencvWasm: new ArrayBuffer(8),
+    ortWasm: new ArrayBuffer(8),
+    model: new ArrayBuffer(8),
+  }),
+}))
+
 class FakeWorker {
   constructor() {
     this.posted = []
@@ -31,6 +40,10 @@ describe('worker-client cancel', () => {
   it('posts a cancel message and rejects the running recognition', async () => {
     const { startDetectWorker, recognize, cancelDetectWork } = await import('../detect/worker-client.js')
     await startDetectWorker()
+    const initMessage = FakeWorker.instance.posted.find((message) => message.type === 'init')
+    expect(initMessage.opencvWasm).toBeInstanceOf(ArrayBuffer)
+    expect(initMessage.ortWasm).toBeInstanceOf(ArrayBuffer)
+    expect(initMessage.model).toBeInstanceOf(ArrayBuffer)
     const canvas = document.createElement('canvas')
     canvas.width = 2
     canvas.height = 2

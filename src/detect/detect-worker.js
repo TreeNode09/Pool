@@ -1,6 +1,7 @@
 import { locateTable, recognize } from './recognize.js'
-import { preloadModel } from './model.js'
+import { configureOrtWasm, preloadModel } from './model.js'
 import { SNOOKER } from './game.js'
+import { waitForCv } from '../load/wait-cv.js'
 
 const base = import.meta.env.BASE_URL
 let ready = null
@@ -21,11 +22,11 @@ async function dispatch(message) {
   const cancelled = () => epoch !== jobEpoch
   try {
     if (message.type === 'init') {
-      await ensureReady()
+      await ensureReady(message)
       self.postMessage({ id: message.id, type: 'ready' })
       return
     }
-    await ensureReady()
+    await ensureReady(message)
     if (cancelled()) {
       self.postMessage({ id: message.id, type: 'cancelled' })
       return
@@ -70,9 +71,9 @@ async function dispatch(message) {
   }
 }
 
-function ensureReady() {
+function ensureReady(message) {
   if (!ready) {
-    ready = Promise.all([loadOpencv(), preloadModel(SNOOKER.modelUrl)]).catch((error) => {
+    ready = Promise.all([loadOpencv(message), prepareModel(message)]).catch((error) => {
       ready = null
       throw error
     })
@@ -80,42 +81,24 @@ function ensureReady() {
   return ready
 }
 
-async function loadOpencv() {
+async function loadOpencv(assets) {
   if (typeof self.cv?.Mat === 'function') return
+  if (!assets?.opencvJs || !assets?.opencvWasm) throw new Error('OpenCV.js 加载失败')
   self.Module = {
+    wasmBinary: assets.opencvWasm,
     locateFile(file) {
       return `${base}${file}`
     },
   }
-  const response = await fetch(`${base}opencv.js`)
-  if (!response.ok) throw new Error('OpenCV.js 加载失败')
-  const code = await response.text()
-  const run = new Function(code)
+  const run = new Function(assets.opencvJs)
   run()
-  await waitForCv()
+  await waitForCv(() => new Error('OpenCV.js 加载失败'))
 }
 
-function waitForCv() {
-  return new Promise((resolve, reject) => {
-    const started = Date.now()
-    const tick = () => {
-      const cv = self.cv
-      if (typeof cv?.Mat === 'function') {
-        resolve()
-        return
-      }
-      if (typeof cv?.then === 'function') {
-        cv.then(() => resolve(), (error) => reject(error instanceof Error ? error : new Error('OpenCV.js 加载失败')))
-        return
-      }
-      if (Date.now() - started > 120000) {
-        reject(new Error('OpenCV.js 加载超时'))
-        return
-      }
-      setTimeout(tick, 50)
-    }
-    tick()
-  })
+async function prepareModel(assets) {
+  if (!assets?.ortWasm || !assets?.model) throw new Error('模型加载失败')
+  configureOrtWasm(assets.ortWasm)
+  await preloadModel(assets.model)
 }
 
 function pixels(message) {
