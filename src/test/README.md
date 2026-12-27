@@ -6,7 +6,7 @@
 npm test
 ```
 
-`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`runtime-assets.test.js` 检查运行时文件只下载一次，并报告字节进度。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。`photo-layout.test.js` 检查相册图长边缩放。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
+`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`runtime-assets.test.js` 检查运行时文件只下载一次，并报告字节进度。网络中断时会重试失败的文件，已经下完的文件不再重拉。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。`photo-layout.test.js` 检查相册图长边缩放。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
 
 ## `capture-nav.test.js`
 
@@ -107,11 +107,12 @@ npm test
 
 ## `runtime-assets.test.js`
 
-模拟运行时文件和 `icons` 目录下全部文件的分块下载。同一轮加载里每个文件只请求一次，进度按已收到的字节增加，结束时已下载字节等于总字节。
+模拟运行时文件和 `icons` 目录下全部文件的分块下载。同一轮加载里每个文件只请求一次，进度按已收到的字节增加，结束时已下载字节等于总字节。模型请求如果先遇到网络错误，会再拉一次，已经成功的 `opencv.js` 不会重拉。
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
 | downloads each runtime file once and reports byte progress | 无界面 | 运行时文件尚未下载 | 连续两次开始加载，并订阅进度 | `opencv.js`、`opencv_js.wasm`、ORT WASM、模型和 `icons` 下每个文件各请求一次，中途进度大于 0 且小于总量，结束时进度走完 |
+| retries a file after a network error and keeps finished downloads | 无界面 | 模型第一次请求抛出 `network error` | 开始加载运行时文件 | 模型请求两次后成功，`opencv.js` 只请求一次，返回的模型字节完整 |
 
 ## `App.test.js`
 
