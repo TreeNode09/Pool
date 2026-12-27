@@ -1363,6 +1363,10 @@ function stopStream(target) {
   -webkit-tap-highlight-color: transparent;
 }
 
+.back:active {
+  opacity: 0.7;
+}
+
 .back svg {
   width: 1.5rem;
   height: 1.5rem;
@@ -1494,16 +1498,18 @@ function stopStream(target) {
 .album,
 .restore {
   position: absolute;
-  left: 1rem;
+  left: 20%;
+  transform: translateX(-50%);
 }
 
 .rotate {
   position: absolute;
-  right: 1rem;
+  left: 80%;
+  transform: translateX(-50%);
 }
 
-.restore,
-.rotate {
+.shell.detecting .restore,
+.shell.detecting .rotate {
   transition: opacity 300ms ease;
 }
 

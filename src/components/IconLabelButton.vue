@@ -50,4 +50,8 @@ defineProps({
   cursor: default;
   opacity: 0.45;
 }
+
+.icon-label:active:not(:disabled) {
+  opacity: 0.7;
+}
 </style>

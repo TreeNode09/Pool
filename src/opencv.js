@@ -1,4 +1,5 @@
-const OPENCV_TIMEOUT_MS = 120000
+import { loadRuntimeAssets } from './load/runtime-assets.js'
+import { waitForCv } from './load/wait-cv.js'
 
 let pending = null
 
@@ -14,14 +15,14 @@ function fail(message) {
  * and resolving a Promise with it makes the runtime unwrap that thenable forever.
  * Callers should read `globalThis.cv` after this returns.
  *
- * `index.html` loads `opencv.js` with a classic script tag. That file is the
- * official build with the embedded WASM extracted beside it, so mobile browsers
- * can parse the script and compile the binary separately.
+ * OpenCV.js and its WASM are downloaded once by `loadRuntimeAssets`. The main
+ * thread instantiates its own runtime from those bytes; the detect worker gets
+ * a copy of the same bytes and does not fetch them again.
  */
-export function waitForOpencv(timeoutMs = OPENCV_TIMEOUT_MS) {
+export function waitForOpencv() {
   if (typeof globalThis.cv?.Mat === 'function') return Promise.resolve()
   if (!pending) {
-    pending = watchPageScript(timeoutMs).catch((error) => {
+    pending = startMainOpencv().catch((error) => {
       pending = null
       throw error
     })
@@ -29,64 +30,24 @@ export function waitForOpencv(timeoutMs = OPENCV_TIMEOUT_MS) {
   return pending
 }
 
-function watchPageScript(timeoutMs) {
-  return new Promise((resolve, reject) => {
-    let settled = false
-    let hooked = false
+async function startMainOpencv() {
+  const assets = await loadRuntimeAssets()
+  if (typeof globalThis.cv?.Mat === 'function') return
 
-    const settle = (error) => {
-      if (settled) return
-      settled = true
-      window.clearInterval(pollId)
-      window.clearTimeout(timeoutId)
-      if (error) reject(error)
-      else resolve()
-    }
+  const base = import.meta.env.BASE_URL
+  globalThis.Module = {
+    wasmBinary: assets.opencvWasm,
+    locateFile(file) {
+      return `${base}${file}`
+    },
+  }
 
-    const inspect = () => {
-      if (settled || hooked) return
+  try {
+    const run = new Function(assets.opencvJs)
+    run()
+  } catch {
+    throw fail('OpenCV.js 加载失败')
+  }
 
-      if (window.__opencvLoadError) {
-        settle(fail('OpenCV.js 加载失败'))
-        return
-      }
-
-      const cv = globalThis.cv
-      if (!cv) return
-
-      if (typeof cv.Mat === 'function') {
-        settle()
-        return
-      }
-
-      if (typeof cv.then === 'function') {
-        hooked = true
-        cv.then(() => {
-          settle()
-        })
-        return
-      }
-
-      hooked = true
-      const previous = cv.onRuntimeInitialized
-      cv.onRuntimeInitialized = () => {
-        if (typeof previous === 'function') previous()
-        settle()
-      }
-    }
-
-    const pollId = window.setInterval(inspect, 50)
-    const timeoutId = window.setTimeout(() => {
-      settle(fail('OpenCV.js 加载超时'))
-    }, timeoutMs)
-
-    const script = document.querySelector('script[src*="opencv.js"]')
-    if (script) {
-      script.addEventListener('error', () => {
-        settle(fail('OpenCV.js 加载失败'))
-      })
-    }
-
-    inspect()
-  })
+  await waitForCv(() => fail('OpenCV.js 加载失败'))
 }
