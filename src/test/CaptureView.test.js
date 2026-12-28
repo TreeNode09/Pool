@@ -111,15 +111,20 @@ function photoProp() {
   }
 }
 
+async function waitForConfirmReady(wrapper) {
+  await vi.waitFor(() => {
+    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    expect(wrapper.get('.shutter').element.disabled).toBe(false)
+  })
+}
+
 async function mountAlbum() {
   const wrapper = mount(CaptureView, {
     props: { photo: photoProp() },
     attachTo: document.body,
   })
   await flushPromises()
-  await vi.waitFor(() => {
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-  })
+  await waitForConfirmReady(wrapper)
   return wrapper
 }
 
@@ -130,9 +135,7 @@ async function mountAlbumMissingTable() {
     attachTo: document.body,
   })
   await flushPromises()
-  await vi.waitFor(() => {
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-  })
+  await waitForConfirmReady(wrapper)
   return wrapper
 }
 
@@ -161,9 +164,7 @@ async function mountCameraConfirm() {
   const wrapper = await mountCamera()
   await wrapper.get('.shutter').trigger('click')
   await flushPromises()
-  await vi.waitFor(() => {
-    expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-  })
+  await waitForConfirmReady(wrapper)
   return wrapper
 }
 
@@ -208,9 +209,7 @@ describe('CaptureView interrupt', () => {
       attachTo: document.body,
     })
     await flushPromises()
-    await vi.waitFor(() => {
-      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-    })
+    await waitForConfirmReady(wrapper)
     expect(locateTable).toHaveBeenCalled()
     wrapper.unmount()
   })
@@ -222,6 +221,94 @@ describe('CaptureView interrupt', () => {
     expect(wrapper.get('.title').text()).toBe('调整选框')
     expect(wrapper.find('.album').exists()).toBe(false)
     expect(wrapper.find('.notice').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('hides confirm chrome while an album table search is running', async () => {
+    let finishLocate
+    locateTable.mockImplementation(() => new Promise((resolve) => {
+      finishLocate = resolve
+    }))
+    const wrapper = mount(CaptureView, {
+      props: { photo: photoProp() },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
+      expect(locateTable).toHaveBeenCalled()
+    })
+
+    expect(wrapper.find('.title').exists()).toBe(false)
+    expect(wrapper.find('.restore').exists()).toBe(false)
+    expect(wrapper.find('.rotate').exists()).toBe(false)
+    expect(wrapper.get('.shutter').element.disabled).toBe(true)
+
+    finishLocate(TABLE_SIDES)
+    await flushPromises()
+    await waitForConfirmReady(wrapper)
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    wrapper.unmount()
+  })
+
+  it('keeps confirm controls disabled until the confirm chrome fade-in finishes', async () => {
+    let finishLocate
+    locateTable.mockImplementation(() => new Promise((resolve) => {
+      finishLocate = resolve
+    }))
+    const wrapper = mount(CaptureView, {
+      props: { photo: photoProp() },
+      attachTo: document.body,
+    })
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(locateTable).toHaveBeenCalled()
+    })
+    finishLocate(TABLE_SIDES)
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    })
+
+    expect(wrapper.get('.shell').classes()).toContain('entering')
+    expect(wrapper.get('.shutter').element.disabled).toBe(true)
+    expect(wrapper.get('.restore').element.disabled).toBe(true)
+    expect(wrapper.get('.rotate').element.disabled).toBe(true)
+    expect(wrapper.get('.overlay').classes()).not.toContain('editable')
+    expect(wrapper.get('.title').text()).toBe('调整选框')
+    await wrapper.get('.shutter').trigger('click')
+    expect(recognize).not.toHaveBeenCalled()
+
+    await waitForConfirmReady(wrapper)
+    expect(wrapper.get('.shell').classes()).not.toContain('entering')
+    expect(wrapper.get('.restore').element.disabled).toBe(false)
+    expect(wrapper.get('.rotate').element.disabled).toBe(false)
+    expect(wrapper.get('.overlay').classes()).toContain('editable')
+    wrapper.unmount()
+  })
+
+  it('disables shutter, restore, and rotate while a handle is dragged', async () => {
+    const wrapper = await mountAlbum()
+    await flushPromises()
+    const overlay = wrapper.get('.overlay')
+    const start = albumPoint(40, 30)
+    await overlay.trigger('pointerdown', { ...start, pointerId: 1 })
+    await flushPromises()
+
+    expect(wrapper.get('.shutter').element.disabled).toBe(true)
+    expect(wrapper.get('.restore').element.disabled).toBe(true)
+    expect(wrapper.get('.rotate').element.disabled).toBe(true)
+    expect(wrapper.get('.shutter').classes()).toContain('dragging')
+    await wrapper.get('.shutter').trigger('click')
+    await wrapper.get('.restore').trigger('click')
+    await wrapper.get('.rotate').trigger('click')
+    expect(recognize).not.toHaveBeenCalled()
+
+    await overlay.trigger('pointerup', { ...start, pointerId: 1 })
+    await flushPromises()
+    expect(wrapper.get('.shutter').element.disabled).toBe(false)
+    expect(wrapper.get('.restore').element.disabled).toBe(false)
+    expect(wrapper.get('.rotate').element.disabled).toBe(false)
     wrapper.unmount()
   })
 
@@ -367,6 +454,9 @@ describe('CaptureView interrupt', () => {
       expect(startDetectWorker).toHaveBeenCalled()
     })
     expect(wrapper.find('.album').exists()).toBe(false)
+    expect(wrapper.find('.title').exists()).toBe(false)
+    expect(wrapper.find('.restore').exists()).toBe(false)
+    expect(wrapper.find('.rotate').exists()).toBe(false)
 
     await wrapper.get('.back').trigger('click')
     expect(wrapper.emitted('back')).toHaveLength(1)
@@ -416,6 +506,7 @@ describe('CaptureView interrupt', () => {
   it('cancels ball detection during the start animation and stays on confirm', async () => {
     recognize.mockImplementation(() => new Promise(() => {}))
     const wrapper = await mountAlbum()
+    await waitForConfirmReady(wrapper)
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('working')
@@ -555,6 +646,7 @@ describe('CaptureView interrupt', () => {
     await confirmAlbum(wrapper)
     await vi.waitFor(() => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+      expect(wrapper.get('.shutter').element.disabled).toBe(false)
     }, { timeout: 2000 })
     await wrapper.setProps({ handoff: true })
     await wrapper.setProps({ handoff: false })
@@ -575,6 +667,7 @@ describe('CaptureView interrupt', () => {
       finishRecognize = resolve
     }))
     const wrapper = await mountAlbum()
+    await waitForConfirmReady(wrapper)
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await new Promise((resolve) => setTimeout(resolve, 500))
@@ -817,6 +910,9 @@ describe('CaptureView camera', () => {
       expect(wrapper.get('.shutter').attributes('data-mode')).toBe('finding')
       expect(startDetectWorker).toHaveBeenCalled()
     })
+    expect(wrapper.find('.title').exists()).toBe(false)
+    expect(wrapper.find('.restore').exists()).toBe(false)
+    expect(wrapper.find('.rotate').exists()).toBe(false)
 
     await wrapper.get('.back').trigger('click')
     await flushPromises()
@@ -837,14 +933,37 @@ describe('CaptureView camera', () => {
     wrapper.unmount()
   })
 
+  it('does not replay the shutter press animation after rotating a camera photo', async () => {
+    const wrapper = await mountCameraConfirm()
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(wrapper.get('.shutter-core').classes()).not.toContain('is-pressed')
+
+    await wrapper.get('.rotate').trigger('click')
+    await flushPromises()
+    await vi.waitFor(() => {
+      expect(wrapper.get('.overlay').classes()).toContain('editable')
+    })
+
+    expect(wrapper.get('.shutter-core').classes()).not.toContain('is-pressed')
+    wrapper.unmount()
+  })
+
+  it('darkens an icon button while the pointer is down and restores it after leaving', async () => {
+    const wrapper = await mountCameraConfirm()
+    const restore = wrapper.get('.restore')
+    await restore.trigger('pointerdown', { pointerType: 'touch', button: 0 })
+    expect(restore.classes()).toContain('pressed')
+    await restore.trigger('pointerleave')
+    expect(restore.classes()).not.toContain('pressed')
+    wrapper.unmount()
+  })
+
   it('opens the confirm page with a full-image box when a camera photo has no table', async () => {
     locateTable.mockReturnValue(null)
     const wrapper = await mountCamera()
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
-    await vi.waitFor(() => {
-      expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
-    })
+    await waitForConfirmReady(wrapper)
 
     expect(wrapper.find('.notice').exists()).toBe(false)
     expect(wrapper.get('.title').text()).toBe('调整选框')
@@ -869,6 +988,7 @@ describe('CaptureView camera', () => {
   it('cancels camera ball detection and stays on confirm', async () => {
     recognize.mockImplementation(() => new Promise(() => {}))
     const wrapper = await mountCameraConfirm()
+    await waitForConfirmReady(wrapper)
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
@@ -888,6 +1008,7 @@ describe('CaptureView camera', () => {
   it('shows a retry button when camera ball detection throws', async () => {
     recognize.mockRejectedValue(new Error('模型推理失败'))
     const wrapper = await mountCameraConfirm()
+    await waitForConfirmReady(wrapper)
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
@@ -906,6 +1027,7 @@ describe('CaptureView camera', () => {
   it('opens the result page after camera ball detection succeeds', async () => {
     recognize.mockResolvedValue(TABLE_RESULT)
     const wrapper = await mountCameraConfirm()
+    await waitForConfirmReady(wrapper)
     await wrapper.get('.shutter').trigger('click')
     await flushPromises()
     await vi.waitFor(() => {
@@ -918,6 +1040,7 @@ describe('CaptureView camera', () => {
 })
 
 async function confirmAlbum(wrapper) {
+  await waitForConfirmReady(wrapper)
   await wrapper.get('.shutter').trigger('click')
   await flushPromises()
   await vi.waitFor(() => {

@@ -6,7 +6,7 @@
 npm test
 ```
 
-`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`runtime-assets.test.js` 检查运行时文件只下载一次，并报告字节进度。网络中断时会重试失败的文件，已经下完的文件不再重拉。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。`photo-layout.test.js` 检查相册图长边缩放。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
+`capture-nav.test.js` 只检查返回键该走哪条路，不挂载页面。`capture-chrome.test.js` 检查拍照页控件是否亮着就能点。`CaptureView.test.js` 挂载拍照页，模拟点击和识别结果。`App.test.js` 挂载整页，检查首页进入拍照和结果页返回。`worker-client.test.js` 用假 Worker 检查取消消息。`runtime-assets.test.js` 检查运行时文件只下载一次，并报告字节进度。网络中断时会重试失败的文件，已经下完的文件不再重拉。`quad-edit.test.js` 检查检测框是否凸、会不会交叉。`photo-layout.test.js` 检查相册图长边缩放。`press.test.js` 检查按下变暗在指针离开后会取消。识别接口是模拟的，不跑真实模型。摄像头用假的视频流和固定分辨率代替。
 
 ## `capture-nav.test.js`
 
@@ -31,13 +31,16 @@ npm test
 
 | 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
 | --- | --- | --- | --- | --- |
-| returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，不显示相册按钮，通知 Worker 取消当前任务，晚到的台面结果不再改页面 |
+| returns an album table search to the home page and ignores a late table result | 相册检测台面 | 正在找台面，检测尚未返回 | 点返回，随后台面检测才继续 | 发出回到首页的事件，不显示相册按钮、标题、重置和旋转，通知 Worker 取消当前任务，晚到的台面结果不再改页面 |
+| hides confirm chrome while an album table search is running | 相册检测台面 | 静图已显示，台面检测尚未返回 | 等待检测中 | 不显示“调整选框”、重置和旋转，快门不可用 |
+| keeps confirm controls disabled until the confirm chrome fade-in finishes | 相册确认淡入 | 台面刚找到，确认控件正在一起淡入 | 淡入结束前点确认 | 快门、重置、旋转不可用，检测框还不能拖；淡入结束后这些控件可用 |
 | opens the confirm page with a full-image box when an album photo has no table | 相册检测台面 | 静图上没有找到台面 | 台面检测结束 | 进入确认页，检测框是整图矩形，标题是“调整选框”，确认后球检测使用这四个角 |
 | shows the table detection error when locating an album table throws | 相册检测台面 | 台面检测抛出异常 | 台面检测失败 | 显示“台面检测失败”，按钮变成重试 |
 | returns an album fallback confirm page to the home page | 相册确认 | 未找到台面，已显示整图兜底框 | 点返回 | 发出回到首页的事件 |
 | scales an album photo down when its long edge exceeds 2560 | 相册检测台面 | 选入长边超过 2560 的图 | 开始台面检测 | 识别使用的画布长边是 2560，并保持原图比例 |
 | shows the confirm button after an album photo finds a table | 相册确认 | 静图上找到台面 | 台面检测结束 | 进入确认页，按钮是确认箭头，标题是“调整选框”，不显示相册按钮 |
 | uses the edited table corners when confirming after a drag | 相册确认 | 检测框已显示 | 拖动一个顶点后点确认 | 球检测使用拖动后的台面角点 |
+| disables shutter, restore, and rotate while a handle is dragged | 相册确认 | 检测框已显示 | 按住一个顶点不放 | 快门、重置和旋转变灰且不可用，点它们不会开始球检测；松手后重新可用 |
 | disables confirm while the table quad is concave | 相册确认 | 检测框已显示 | 把顶点拖成凹四边形 | 确认按钮变灰且不可用，箭头还在，不开始球检测 |
 | shows the restore button on the confirm page | 相册确认 | 检测框已显示 | 进入确认页 | 左下角显示重置，右下角显示旋转，不显示相册按钮 |
 | restores the original table corners without detecting again | 相册确认 | 检测框已显示 | 拖动一个顶点后点重置，再点确认 | 球检测使用最初保存的台面角点，台面检测只跑过一次 |
@@ -68,12 +71,32 @@ npm test
 | returns the live camera to the home page | 拍照取景 | 实时取景，未拍照 | 点返回 | 发出回到首页的事件 |
 | shows an error when the camera cannot be opened | 拍照取景 | 打开摄像头失败 | 进入拍照页 | 显示“无法使用摄像头”，快门不可用，外圈是半透明绿色 |
 | finds a table after pressing the camera shutter | 拍照取景 | 摄像头已就绪 | 按快门且找到台面 | 进入确认页，按钮是确认箭头，不显示相册按钮 |
-| returns a camera table search to the live camera | 拍照检测台面 | 已拍到照片，正在找台面 | 点返回 | 回到取景，通知 Worker 取消当前任务，不回首页 |
+| does not replay the shutter press animation after rotating a camera photo | 拍照确认 | 拍照后检测框已显示，快门收缩动画已结束 | 点旋转并等动画结束 | 快门不再带按下收缩的样式 |
+| darkens an icon button while the pointer is down and restores it after leaving | 拍照确认 | 检测框已显示 | 按住重置再把指针移开 | 按住时按钮变暗，移开后恢复 |
+| returns a camera table search to the live camera | 拍照检测台面 | 已拍到照片，正在找台面 | 点返回 | 回到取景，不显示标题、重置和旋转，通知 Worker 取消当前任务，不回首页 |
 | opens the confirm page with a full-image box when a camera photo has no table | 拍照检测台面 | 静图上没有找到台面 | 台面检测结束 | 进入确认页，标题是“调整选框”；点返回回到取景 |
 | returns a camera confirm page to the live camera | 拍照确认 | 检测框已显示，按钮是确认 | 点返回 | 回到取景，方便重拍 |
 | cancels camera ball detection and stays on confirm | 拍照确认 | 球检测算法已经开始运行 | 点返回 | 按钮回到确认，通知 Worker 取消当前任务，不回取景，也不进入结果页 |
 | shows a retry button when camera ball detection throws | 拍照确认 | 已点确认，球检测抛出异常 | 识别失败 | 显示“识别失败”，按钮变成重试，标题、重置和旋转按钮仍在 |
 | opens the result page after camera ball detection succeeds | 拍照确认 | 已点确认，球检测成功 | 识别成功 | 发出进入结果页的事件 |
+
+## `capture-chrome.test.js`
+
+输入是拍照阶段、是否在拖动手柄、是否在旋转、是否在淡入、检测框是否有效、结果页是否交接。输出是每个控件是否显示、是否看起来可点、是否真的可点。亮着的控件必须能点，能点的控件必须亮着。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| keeps bright controls clickable on the live camera | 拍照取景 | 摄像头已就绪 | 推导控件状态 | 快门和打开按钮亮着且可点，不显示确认标题和重置 |
+| hides confirm chrome while the table is being found | 检测台面 | 静图已显示，正在找台面 | 推导控件状态 | 不显示标题、重置、旋转和检测框，快门不可点 |
+| shows confirm chrome during fade-in but keeps every control unclickable | 确认淡入 | 台面已找到，控件正在淡入 | 推导控件状态 | 标题、重置、旋转和手柄显示，但快门、重置、旋转不可点，检测框还不能拖 |
+| enables bright confirm controls after fade-in | 确认页 | 淡入已结束，四边形有效 | 推导控件状态 | 快门、重置、旋转亮着且可点，检测框可拖 |
+| disables confirm when the table quad is invalid | 确认页 | 四边形无效 | 推导控件状态 | 确认按钮不可点，重置仍可点 |
+| dims shutter, restore, and rotate while a handle is dragged | 确认页拖动 | 正在拖动手柄 | 推导控件状态 | 快门、重置、旋转不可点，手柄隐藏，检测框仍可继续拖 |
+| snap-disables confirm controls while rotating | 确认页旋转 | 旋转动画进行中 | 推导控件状态 | 快门、重置、旋转不可点，检测框不可拖 |
+| keeps restore and rotate visible but dim while ball detection runs | 球检测中 | 已点确认 | 推导控件状态 | 重置和旋转还在但不可点 |
+| enables retry chrome after a ball detection failure | 识别失败 | 检测框还在 | 推导控件状态 | 重试、重置可点，标题仍在 |
+| enables retry without confirm chrome when table detection fails | 台面检测失败 | 没有检测框 | 推导控件状态 | 重试可点，不显示标题和重置 |
+| locks confirm chrome during the result handoff | 结果页交接 | 确认页交给结果页 | 推导控件状态 | 快门和重置不可点，检测框不可拖 |
 
 ## `quad-edit.test.js`
 
@@ -113,6 +136,14 @@ npm test
 | --- | --- | --- | --- | --- |
 | downloads each runtime file once and reports byte progress | 无界面 | 运行时文件尚未下载 | 连续两次开始加载，并订阅进度 | `opencv.js`、`opencv_js.wasm`、ORT WASM、模型和 `icons` 下每个文件各请求一次，中途进度大于 0 且小于总量，结束时进度走完 |
 | retries a file after a network error and keeps finished downloads | 无界面 | 模型第一次请求抛出 `network error` | 开始加载运行时文件 | 模型请求两次后成功，`opencv.js` 只请求一次，返回的模型字节完整 |
+
+## `press.test.js`
+
+检查按下变暗：指针移出按钮范围后，按下状态取消。
+
+| 用例 | 界面 | 状态 | 触发事件 | 预期响应 |
+| --- | --- | --- | --- | --- |
+| clears the pressed state when the pointer leaves the button | 无界面 | 按钮处于按下 | 指针移到按钮外面 | 按下状态取消 |
 
 ## `App.test.js`
 

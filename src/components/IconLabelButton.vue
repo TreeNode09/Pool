@@ -2,8 +2,14 @@
   <button
     type="button"
     class="icon-label"
+    :class="{ pressed }"
     :aria-label="label"
     :disabled="disabled"
+    @pointerdown="onPointerDown"
+    @pointermove="onPointerMove"
+    @pointerup="clearPress"
+    @pointercancel="clearPress"
+    @pointerleave="clearPress"
   >
     <img :src="icon" alt="" />
     <span>{{ label }}</span>
@@ -11,11 +17,15 @@
 </template>
 
 <script setup>
-defineProps({
+import { usePressDarken } from '../press.js'
+
+const props = defineProps({
   icon: { type: String, required: true },
   label: { type: String, required: true },
   disabled: { type: Boolean, default: false },
 })
+
+const { pressed, onPointerDown, onPointerMove, clearPress } = usePressDarken(() => props.disabled)
 </script>
 
 <style scoped>
@@ -51,7 +61,7 @@ defineProps({
   opacity: 0.45;
 }
 
-.icon-label:active:not(:disabled) {
+.icon-label.pressed:not(:disabled) {
   opacity: 0.7;
 }
 </style>

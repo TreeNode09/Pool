@@ -1,13 +1,24 @@
 <template>
-  <div class="shell" :class="{ handoff: handoff, settled: buttonSettled, detecting: chromeDetecting, leaving: chromeLeaving, snap: snapButton }">
+  <div class="shell" :class="{ handoff: handoff, settled: buttonSettled, detecting: chrome.shell.detecting, leaving: chrome.shell.leaving, entering: chrome.shell.entering, snap: snapButton }">
     <div class="panel">
       <header class="top">
-        <button type="button" class="back" aria-label="返回" @click="onBack">
+        <button
+          type="button"
+          class="back"
+          :class="{ pressed: backPressed }"
+          aria-label="返回"
+          @pointerdown="onBackPointerDown"
+          @pointermove="onBackPointerMove"
+          @pointerup="clearBackPress"
+          @pointercancel="clearBackPress"
+          @pointerleave="clearBackPress"
+          @click="onBack"
+        >
           <svg viewBox="0 0 30 30" aria-hidden="true">
             <path d="M6 6l18 18M24 6L6 24" />
           </svg>
         </button>
-        <p v-if="adjustTitleVisible" class="title">调整选框</p>
+        <p v-if="chrome.title.visible" class="title">调整选框</p>
       </header>
 
       <div class="stage">
@@ -35,7 +46,7 @@
             v-show="!rotateCovering"
             ref="overlayEl"
             class="overlay"
-            :class="{ editable: boxEditable }"
+            :class="{ editable: chrome.overlay.editable }"
             @pointerdown="onOverlayPointerDown"
             @pointermove="onOverlayPointerMove"
             @pointerup="onOverlayPointerUp"
@@ -57,27 +68,27 @@
 
       <footer class="bottom">
         <IconLabelButton
-          v-if="albumVisible"
+          v-if="chrome.album.visible"
           class="album"
           label="打开"
           :icon="albumIcon"
-          :disabled="!albumEnabled"
+          :disabled="!chrome.album.enabled"
           @click="pickAlbum"
         />
         <IconLabelButton
-          v-if="restoreVisible"
+          v-if="chrome.restore.visible"
           class="restore"
           label="重置"
           :icon="refreshIcon"
-          :disabled="!restoreEnabled"
+          :disabled="!chrome.restore.enabled"
           @click="restoreTable"
         />
         <IconLabelButton
-          v-if="rotateVisible"
+          v-if="chrome.rotate.visible"
           class="rotate"
           label="旋转"
           :icon="rotateIcon"
-          :disabled="!rotateEnabled"
+          :disabled="!chrome.rotate.enabled"
           @click="rotateTable"
         />
         <input ref="fileEl" class="file" type="file" accept="image/*" @change="onAlbumFile" />
@@ -85,14 +96,14 @@
           ref="shutterEl"
           type="button"
           class="shutter"
-          :class="{ snap: snapButton, invalid: boxInvalid && boxEditable, rotating }"
+          :class="{ snap: snapButton, invalid: boxInvalid && chrome.overlay.editable, rotating, dragging }"
           :data-mode="shutterMode"
           :aria-label="buttonLabel"
-          :disabled="!buttonEnabled"
+          :disabled="!chrome.shutter.enabled"
           @click="onShutter"
         >
           <div class="shutter-ring" aria-hidden="true"></div>
-          <span ref="shutterCoreEl" :key="flashKey" class="shutter-core" :class="{ 'is-pressed': flashKey }"></span>
+          <span ref="shutterCoreEl" :key="flashKey" class="shutter-core" :class="{ 'is-pressed': shutterPressed }"></span>
           <svg class="shutter-check" viewBox="0 0 30 30" aria-hidden="true">
             <path d="M8 15h14M16 9l6 6-6 6" />
           </svg>
@@ -111,6 +122,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { cameraErrorText, openCamera } from '../camera.js'
 import { cancelDetectWork, locateTable, recognize, startDetectWorker } from '../detect/worker-client.js'
 import { isBallDetecting, resolveBackAction } from '../capture-nav.js'
+import { CHROME_FADE_MS, deriveCaptureChrome } from '../capture-chrome.js'
 import {
   clampPoint,
   cornersFromSides,
@@ -123,6 +135,7 @@ import {
 } from '../detect/quad-edit.js'
 import { fitLongEdge, fittedPhotoRect, PHOTO_INSET } from '../render/photo-layout.js'
 import IconLabelButton from '../components/IconLabelButton.vue'
+import { usePressDarken } from '../press.js'
 
 const props = defineProps({
   stream: { type: Object, default: null },
@@ -134,6 +147,12 @@ const props = defineProps({
 const emit = defineEmits(['back', 'photo', 'result', 'cancel', 'settled'])
 
 const TARGET_RATIO = 3 / 4
+const {
+  pressed: backPressed,
+  onPointerDown: onBackPointerDown,
+  onPointerMove: onBackPointerMove,
+  clearPress: clearBackPress,
+} = usePressDarken()
 
 const videoEl = ref(null)
 const stillEl = ref(null)
@@ -150,6 +169,7 @@ const buttonSettled = ref(false)
 const snapButton = ref(false)
 const errorText = ref('')
 const flashKey = ref(0)
+const shutterPressed = ref(false)
 const frozen = ref(false)
 const phase = ref(props.photo ? 'finding' : 'live')
 const detectedSides = ref(null)
@@ -158,21 +178,25 @@ const boxInvalid = ref(false)
 const magnifierVisible = ref(false)
 const rotating = ref(false)
 const rotateCovering = ref(false)
+const dragging = ref(false)
+const entering = ref(false)
 const EDGE_COLOR = '#fff'
 const INVALID_COLOR = '#ff4d4d'
 const HANDLE_RADIUS = 28
 
-const buttonEnabled = computed(() => {
-  if (rotating.value) return false
-  if (phase.value === 'review') return !boxInvalid.value
-  if (phase.value === 'failed') return !detectedSides.value?.length || !boxInvalid.value
-  return phase.value === 'live' && ready.value && !errorText.value
-})
-const boxEditable = computed(() => (
-  (phase.value === 'review' || (phase.value === 'failed' && !!detectedSides.value?.length))
-  && !props.handoff
-  && !rotating.value
-))
+const chrome = computed(() => deriveCaptureChrome({
+  phase: phase.value,
+  dragging: dragging.value,
+  rotating: rotating.value,
+  entering: entering.value,
+  boxInvalid: boxInvalid.value,
+  handoff: props.handoff,
+  ready: ready.value,
+  cameraError: !!errorText.value,
+  photo: !!props.photo,
+  hasTable: !!detectedSides.value?.length,
+  picking: picking.value,
+}))
 const shutterMode = computed(() => {
   if (phase.value === 'finishing' || phase.value === 'collapsing') return phase.value
   if (phase.value === 'working' || phase.value === 'finding') return phase.value === 'working' ? 'working' : 'finding'
@@ -188,38 +212,6 @@ const buttonLabel = computed(() => {
   if (phase.value === 'failed') return tableSides || props.photo ? '重试' : '重拍'
   return '拍照'
 })
-const albumVisible = computed(() => phase.value === 'live' && !props.photo)
-const albumEnabled = computed(() => albumVisible.value && !props.handoff && !picking.value)
-const boxChromeVisible = computed(() => (
-  !!detectedSides.value?.length
-  && (
-    phase.value === 'review'
-    || phase.value === 'failed'
-    || phase.value === 'working'
-    || phase.value === 'finishing'
-    || phase.value === 'collapsing'
-  )
-))
-const restoreVisible = computed(() => boxChromeVisible.value)
-const restoreEnabled = computed(() => (
-  restoreVisible.value
-  && !props.handoff
-  && !rotating.value
-  && (phase.value === 'review' || phase.value === 'failed')
-))
-const rotateVisible = computed(() => restoreVisible.value)
-const rotateEnabled = computed(() => restoreEnabled.value)
-const adjustTitleVisible = computed(() => {
-  if (phase.value === 'finding' || boxChromeVisible.value) return true
-  return phase.value === 'failed' && !!detectedSides.value?.length
-})
-const chromeDetecting = computed(() => (
-  phase.value === 'working' || phase.value === 'finishing'
-))
-const chromeLeaving = computed(() => (
-  phase.value === 'collapsing'
-  || (props.handoff && phase.value !== 'working' && phase.value !== 'finishing')
-))
 const albumIcon = `${import.meta.env.BASE_URL}icons/album.svg`
 const refreshIcon = `${import.meta.env.BASE_URL}icons/refresh.svg`
 const rotateIcon = `${import.meta.env.BASE_URL}icons/rotate.svg`
@@ -243,18 +235,21 @@ let presenceFrom = 0
 let presenceTo = 0
 let presenceStarted = 0
 const pauseReasons = new Set()
-const FOCUS_MS = 250
+const FOCUS_MS = CHROME_FADE_MS
 const DIM_AMOUNT = 0.45
 const NOTICE_MS = 600
 const START_MS = 450
 const FIND_MS = 60
+const PRESS_MS = 180
 const EXPAND_MS = 150
 const COLLAPSE_MS = 450
 const ROTATE_MS = 350
 let noticeTimer = 0
+let pressTimer = 0
 let snapToken = 0
 let finishResultWait = null
 let revealTimer = 0
+let enteringTimer = 0
 
 watch(() => props.handoff, (handoff, wasHandoff) => {
   if (!wasHandoff || handoff) return
@@ -304,6 +299,8 @@ onBeforeUnmount(() => {
   clearNoticeTimer()
   window.clearTimeout(revealTimer)
   revealTimer = 0
+  clearEntering()
+  clearShutterPress()
   snapToken += 1
   resetCoreMotion()
   cancelDetectWork()
@@ -491,7 +488,7 @@ function drawSides(canvas, sides, time) {
     ctx.lineTo(side.end[0], side.end[1])
     ctx.stroke()
   }
-  if (boxEditable.value && dragCorner < 0 && detectedSides.value?.length) {
+  if (chrome.value.overlay.handlesVisible && dragCorner < 0 && detectedSides.value?.length) {
     drawHandles(ctx, canvas, detectedSides.value)
   }
   ctx.restore()
@@ -605,11 +602,8 @@ function applyCorners(corners) {
 }
 
 function restoreTable() {
-  if (!restoreEnabled.value || !originalSides) return
-  dragCorner = -1
-  dragMoved = false
-  dragOrigin = null
-  magnifierVisible.value = false
+  if (!chrome.value.restore.enabled || !originalSides) return
+  clearDrag()
   tableSides = cloneSides(originalSides)
   refreshBoxValidity()
   projectTable()
@@ -679,16 +673,13 @@ async function playRotateMotion(endScale) {
 }
 
 async function rotateTable() {
-  if (!rotateEnabled.value || !shotCanvas || !tableSides) return
+  if (!chrome.value.rotate.enabled || !shotCanvas || !tableSides) return
   const token = shotToken
   const width = shotCanvas.width
   const height = shotCanvas.height
   const rotated = rotateCanvasCCW(shotCanvas)
   if (!rotated) return
-  dragCorner = -1
-  dragMoved = false
-  dragOrigin = null
-  magnifierVisible.value = false
+  clearDrag()
   snapButton.value = true
   rotating.value = true
   const from = cssPhotoRect(width, height)
@@ -722,7 +713,7 @@ async function rotateTable() {
 }
 
 function onOverlayPointerDown(event) {
-  if (!boxEditable.value || !tableSides) return
+  if (!chrome.value.overlay.editable || !tableSides) return
   const point = overlayPoint(event)
   const index = hitCorner(point)
   if (index < 0) return
@@ -731,6 +722,7 @@ function onOverlayPointerDown(event) {
   if (!imagePoint || !corner) return
   dragCorner = index
   dragMoved = false
+  dragging.value = true
   dragOrigin = {
     pointer: imagePoint,
     corner: [corner[0], corner[1]],
@@ -751,11 +743,33 @@ function onOverlayPointerUp(event) {
     updateDrag(overlayPoint(event))
     applyCorners(settleCorners(cornersFromSides(tableSides)))
   }
+  clearDrag()
+  overlayEl.value?.releasePointerCapture?.(event.pointerId)
+}
+
+function clearDrag() {
   dragCorner = -1
   dragMoved = false
   dragOrigin = null
+  dragging.value = false
   magnifierVisible.value = false
-  overlayEl.value?.releasePointerCapture?.(event.pointerId)
+}
+
+function beginEntering() {
+  clearEntering()
+  entering.value = true
+  enteringTimer = window.setTimeout(() => {
+    enteringTimer = 0
+    entering.value = false
+  }, CHROME_FADE_MS)
+}
+
+function clearEntering() {
+  if (enteringTimer) {
+    window.clearTimeout(enteringTimer)
+    enteringTimer = 0
+  }
+  entering.value = false
 }
 
 function updateDrag(point) {
@@ -883,6 +897,8 @@ function cancelDetect(closeResult = true) {
   phase.value = 'review'
   buttonSettled.value = false
   errorText.value = ''
+  clearEntering()
+  clearDrag()
   if (closeResult && props.handoff) emit('cancel')
   window.clearTimeout(revealTimer)
   revealTimer = 0
@@ -905,7 +921,7 @@ function releaseSnapAfterPaint() {
 }
 
 function pickAlbum() {
-  if (!albumEnabled.value) return
+  if (!chrome.value.album.enabled) return
   fileEl.value?.click()
 }
 
@@ -941,6 +957,7 @@ function onAlbumFile(event) {
 }
 
 function onShutter() {
+  if (!chrome.value.shutter.enabled) return
   if (phase.value === 'failed') {
     if (tableSides && shotCanvas) {
       confirmTable()
@@ -1005,7 +1022,23 @@ async function capture() {
   clearNoticeTimer()
   showStill(canvas)
   flashKey.value += 1
+  playShutterPress()
   await findTable(token)
+}
+
+function playShutterPress() {
+  shutterPressed.value = true
+  window.clearTimeout(pressTimer)
+  pressTimer = window.setTimeout(() => {
+    pressTimer = 0
+    shutterPressed.value = false
+  }, PRESS_MS)
+}
+
+function clearShutterPress() {
+  window.clearTimeout(pressTimer)
+  pressTimer = 0
+  shutterPressed.value = false
 }
 
 async function findTable(token) {
@@ -1032,6 +1065,7 @@ async function findTable(token) {
     resetCoreMotion()
     clearCoreStyle()
     phase.value = 'review'
+    beginEntering()
   } catch (error) {
     if (!alive || token !== shotToken || error?.cancelled) return
     console.error(error)
@@ -1235,11 +1269,10 @@ function retake() {
   detectedSides.value = null
   shownSides = null
   boxInvalid.value = false
-  magnifierVisible.value = false
-  dragCorner = -1
-  dragMoved = false
-  dragOrigin = null
+  clearEntering()
+  clearDrag()
   clearNoticeTimer()
+  clearShutterPress()
   resetCoreMotion()
   clearCoreStyle()
 }
@@ -1363,7 +1396,7 @@ function stopStream(target) {
   -webkit-tap-highlight-color: transparent;
 }
 
-.back:active {
+.back.pressed {
   opacity: 0.7;
 }
 
@@ -1517,6 +1550,22 @@ function stopStream(target) {
   opacity: 0;
 }
 
+.shell.entering .title,
+.shell.entering .restore,
+.shell.entering .rotate,
+.shell.entering .shutter-check {
+  animation: chrome-enter 300ms ease forwards;
+}
+
+.shell.entering .restore:disabled,
+.shell.entering .rotate:disabled {
+  opacity: 1;
+}
+
+.shell.entering .shutter-check {
+  transition: none;
+}
+
 .shell.leaving .title,
 .shell.leaving .restore,
 .shell.leaving .rotate {
@@ -1589,7 +1638,8 @@ function stopStream(target) {
 
 .shutter[data-mode='unavailable'] .shutter-ring,
 .shutter.invalid .shutter-ring,
-.shutter.rotating .shutter-ring {
+.shutter.rotating .shutter-ring,
+.shutter.dragging .shutter-ring {
   border-color: rgb(84 197 39 / 40%);
   transition: none;
 }
@@ -1627,7 +1677,7 @@ function stopStream(target) {
 }
 
 .shutter[data-mode='working'] .shutter-core {
-  background: var(--main);
+  background: var(--white);
   transition: none;
   animation: none;
 }
@@ -1659,7 +1709,8 @@ function stopStream(target) {
 
 .shutter[data-mode='unavailable'] .shutter-core,
 .shutter.invalid .shutter-core,
-.shutter.rotating .shutter-core {
+.shutter.rotating .shutter-core,
+.shutter.dragging .shutter-core {
   background: var(--white-disabled);
 }
 
@@ -1676,7 +1727,9 @@ function stopStream(target) {
 
 .shutter.invalid[data-mode='confirm'] .shutter-core,
 .shutter.rotating[data-mode='confirm'] .shutter-core,
-.shutter.rotating[data-mode='retry'] .shutter-core {
+.shutter.rotating[data-mode='retry'] .shutter-core,
+.shutter.dragging[data-mode='confirm'] .shutter-core,
+.shutter.dragging[data-mode='retry'] .shutter-core {
   background: var(--white-disabled);
 }
 
@@ -1741,6 +1794,15 @@ function stopStream(target) {
   }
   to {
     opacity: 0;
+  }
+}
+
+@keyframes chrome-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
   }
 }
 

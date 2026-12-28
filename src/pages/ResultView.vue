@@ -2,7 +2,18 @@
   <div class="shell">
     <div class="panel">
       <header class="top">
-        <button type="button" class="back" aria-label="返回" @click="emit('back')">
+        <button
+          type="button"
+          class="back"
+          :class="{ pressed: backPressed }"
+          aria-label="返回"
+          @pointerdown="onBackPointerDown"
+          @pointermove="onBackPointerMove"
+          @pointerup="clearBackPress"
+          @pointercancel="clearBackPress"
+          @pointerleave="clearBackPress"
+          @click="emit('back')"
+        >
           <svg viewBox="0 0 30 30" aria-hidden="true">
             <path d="M6 6l18 18M24 6L6 24" />
           </svg>
@@ -32,12 +43,19 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { fittedPhotoRect, PHOTO_INSET } from '../render/photo-layout.js'
 import { solveAlignedPose } from '../render/pose.js'
 import { poseTransform } from '../render/table-view.js'
+import { usePressDarken } from '../press.js'
 
 const props = defineProps({
   shot: { type: Object, required: true },
   reveal: { type: Boolean, default: true },
 })
 const emit = defineEmits(['back', 'ready'])
+const {
+  pressed: backPressed,
+  onPointerDown: onBackPointerDown,
+  onPointerMove: onBackPointerMove,
+  clearPress: clearBackPress,
+} = usePressDarken()
 
 const canvasEl = ref(null)
 const photoEl = ref(null)
@@ -517,7 +535,7 @@ function disposeObject(object) {
   -webkit-tap-highlight-color: transparent;
 }
 
-.back:active {
+.back.pressed {
   opacity: 0.7;
 }
 

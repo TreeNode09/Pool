@@ -15,7 +15,17 @@
     </div>
     <p v-if="loadState === 'loading' && downloadTotal" class="bytes">{{ downloadLabel }}</p>
     <p v-if="loadError" class="error">{{ loadError }}</p>
-    <button type="button" :disabled="loadState !== 'ready'" @click="start">开始检测</button>
+    <button
+      type="button"
+      :class="{ pressed: startPressed }"
+      :disabled="loadState !== 'ready'"
+      @pointerdown="onStartPointerDown"
+      @pointermove="onStartPointerMove"
+      @pointerup="clearStartPress"
+      @pointercancel="clearStartPress"
+      @pointerleave="clearStartPress"
+      @click="start"
+    >开始检测</button>
     <label class="debug-toggle">
       <input v-model="debug" type="checkbox" />
       调试耗时
@@ -28,6 +38,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { startDetectWorker } from '../detect/worker-client.js'
 import { subscribeLoadProgress } from '../load/runtime-assets.js'
 import { waitForOpencv } from '../opencv.js'
+import { usePressDarken } from '../press.js'
 
 const emit = defineEmits(['start'])
 const debug = defineModel('debug', { type: Boolean, default: false })
@@ -38,6 +49,12 @@ const opencvError = ref('')
 const modelError = ref('')
 const downloadLoaded = ref(0)
 const downloadTotal = ref(0)
+const {
+  pressed: startPressed,
+  onPointerDown: onStartPointerDown,
+  onPointerMove: onStartPointerMove,
+  clearPress: clearStartPress,
+} = usePressDarken(() => loadState.value !== 'ready')
 
 const loadState = computed(() => {
   if (opencvState.value === 'error' || modelState.value === 'error') return 'error'
@@ -149,7 +166,7 @@ button:disabled {
   opacity: 0.6;
 }
 
-button:active:not(:disabled) {
+button.pressed:not(:disabled) {
   opacity: 0.8;
 }
 

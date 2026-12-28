@@ -121,6 +121,7 @@ async function openAlbumConfirm(wrapper) {
   await flushPromises()
   await vi.waitFor(() => {
     expect(wrapper.get('.shutter').attributes('data-mode')).toBe('confirm')
+    expect(wrapper.get('.shutter').element.disabled).toBe(false)
   })
 }
 
