@@ -1,6 +1,6 @@
 import { createApp } from 'vue'
-import App from './pages/App.vue'
-import { loadRuntimeAssets } from './load/runtime-assets.js'
+import App from './ui/App.vue'
+import { loadAssets } from './runtime/assets.js'
 
-loadRuntimeAssets().catch(() => {})
+loadAssets().catch(() => {})
 createApp(App).mount('#app')

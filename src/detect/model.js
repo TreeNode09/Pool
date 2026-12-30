@@ -1,6 +1,5 @@
 import * as ort from 'onnxruntime-web/wasm'
 import { PATCH_SIZE } from './balls.js'
-import { SNOOKER } from './game.js'
 
 const CHANNELS = 3
 
@@ -8,30 +7,17 @@ const CHANNELS = 3
 ort.env.wasm.numThreads = 1
 ort.env.wasm.simd = true
 ort.env.wasm.proxy = false
-ort.env.wasm.wasmPaths = {
-  'ort-wasm-simd.wasm': `${import.meta.env.BASE_URL}ort/ort-wasm-simd.wasm`,
-}
 
-let pending = null
-let loadedKey = ''
+let session = null
 
-export function configureOrtWasm(wasmBytes) {
+export async function loadModel(modelBytes, wasmBytes) {
   const url = URL.createObjectURL(new Blob([wasmBytes], { type: 'application/wasm' }))
-  ort.env.wasm.wasmPaths = {
-    'ort-wasm-simd.wasm': url,
+  ort.env.wasm.wasmPaths = { 'ort-wasm-simd.wasm': url }
+  try {
+    session = await openSession(modelBytes)
+  } finally {
+    URL.revokeObjectURL(url)
   }
-}
-
-export function preloadModel(source = SNOOKER.modelUrl) {
-  const key = typeof source === 'string' ? source : SNOOKER.modelUrl
-  if (pending && loadedKey === key) return pending
-  loadedKey = key
-  pending = openSession(source).catch((error) => {
-    pending = null
-    loadedKey = ''
-    throw error
-  })
-  return pending
 }
 
 async function openSession(source) {
@@ -50,8 +36,8 @@ async function openSession(source) {
   return session
 }
 
-export async function inferHeatmaps(patches, url = SNOOKER.modelUrl) {
-  const session = await preloadModel(url)
+export async function inferHeatmaps(patches) {
+  if (!session) throw new Error('模型还没有就绪')
   const count = patches.length
   const plane = PATCH_SIZE * PATCH_SIZE
   const data = new Float32Array(count * CHANNELS * plane)

@@ -3,9 +3,7 @@
 
 const SAMPLED_SHORT_SIDE = 220
 
-// 实时预览的工作分辨率。短边更长时先缩小，四条边再映射回原图。
-// 拍照仍用原帧：传入不小于图像短边的值就不会再缩小。实验室不传时保持 540。
-export const LIVE_SHORT_SIDE = 720
+// 短边更长时先缩小，四条边再映射回原图。传入不小于图像短边的值就不会再缩小。
 const DETECT_SHORT_SIDE = 540
 
 const GAUSSIAN_SIGMA_X = 0.2
@@ -67,17 +65,6 @@ const MIN_SUPPORT = 0.6
 const CHOSEN_OFFSET_MIN_RATIO = -0.006
 const CORNER_MOVE_RATIO = 0.25
 const INTERSECT_EPS = 1e-8
-
-const KIND_LABELS = {
-  wood: '木板',
-  shadow: '阴影',
-  rough: '粗边',
-  bed: '台面',
-}
-
-export function kindLabel(kind) {
-  return KIND_LABELS[kind] ?? kind
-}
 
 export function detectTable(cv, image, shortSide = DETECT_SHORT_SIDE) {
   const { working, scaleX, scaleY } = downscale(cv, image, shortSide)
