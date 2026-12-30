@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { usePressDarken } from '../press.js'
+import { usePressDarken } from '../ui/press.js'
 
 describe('press darken', () => {
   it('clears the pressed state when the pointer leaves the button', () => {

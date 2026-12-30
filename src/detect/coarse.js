@@ -1,5 +1,4 @@
 // 从 coarse.py 移植的粗检测。只在拍照后跑。直径按点现算，不铺整幅浮点图。
-import { detectTable } from './table.js'
 import { PATCH_SIZE } from './balls.js'
 
 const BALL_DIAMETER_RATIO = 1 / 40
@@ -19,12 +18,6 @@ const COMPACT_AREA_MIN = 0.25
 const COMPACT_AREA_MAX = 2.2
 const COMPACT_EXTENT = 1.8
 const COMPACT_RADIUS = 0.18
-
-export function readTable(cv, image) {
-  const quadrilateral = detectTable(cv, image, Math.min(image.rows, image.cols))
-  if (!quadrilateral) return null
-  return { quadrilateral, lightness: toLightness(cv, image) }
-}
 
 export function getCandidates(cv, image, table) {
   if (!table?.quadrilateral || !table.lightness) return []
