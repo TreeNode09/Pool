@@ -74,6 +74,7 @@ export function deriveView(flow, context = {}) {
       text: '调整选框',
       motion: entering ? 'fade-in' : busy ? 'fade' : 'none',
     },
+    hint: button(hasQuad, entering || busy ? (entering ? 'busy' : 'dim') : 'bright', entering ? 'fade-in' : busy ? 'fade' : 'none'),
     album: button(state === 'camera', context.loadingPhoto ? 'dim' : 'bright'),
     reset: side,
     rotate: side,
@@ -95,5 +96,5 @@ export function deriveView(flow, context = {}) {
 }
 
 export function viewButtons(view) {
-  return [view.back, view.album, view.reset, view.rotate, view.shutter]
+  return [view.back, view.album, view.reset, view.rotate, view.shutter, view.hint]
 }

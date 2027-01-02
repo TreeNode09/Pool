@@ -2,7 +2,7 @@
   <button
     type="button"
     class="icon-label"
-    :class="{ pressed }"
+    :class="{ pressed, accent }"
     :data-look="control.look"
     :data-motion="control.motion"
     :aria-label="label"
@@ -22,6 +22,7 @@ const props = defineProps({
   icon: { type: String, required: true },
   label: { type: String, required: true },
   control: { type: Object, required: true },
+  accent: { type: Boolean, default: false },
 })
 
 const { pressed, handlers } = usePressDarken(() => !props.control.enabled)
@@ -70,5 +71,12 @@ const { pressed, handlers } = usePressDarken(() => !props.control.enabled)
 
 .icon-label.pressed:not(:disabled) {
   opacity: 0.7;
+}
+
+.icon-label.accent,
+.icon-label.accent :deep([stroke]),
+.icon-label.accent :deep(svg *) {
+  color: var(--main);
+  stroke: var(--main) !important;
 }
 </style>

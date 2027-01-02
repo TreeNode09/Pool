@@ -11,6 +11,8 @@ export const MOTION = {
   scanHold: 80,
   scan: 1100,
   move: 1100, // 照片淡出，镜头转到倾斜俯视角
+  resultFadeDelay: 150, // 结果页控件比“与镜头同时结束”再晚一点开始淡入
+  view: 400, // 结果页切换预设视角
   notice: 600,
 }
 

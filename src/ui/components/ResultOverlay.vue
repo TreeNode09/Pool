@@ -21,12 +21,19 @@ defineProps({
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  box-sizing: border-box;
+  padding-bottom: var(--panel-bottom-gap, 0px);
   pointer-events: none;
 }
 
 .result-top,
 .result-bottom {
   min-height: 6rem;
+}
+
+.result-bottom {
+  display: flex;
+  align-items: flex-end;
 }
 
 .result-top :slotted(*),

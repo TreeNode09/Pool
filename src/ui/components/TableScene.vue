@@ -18,7 +18,7 @@ const props = defineProps({
   // 返回 3:4 图像区在屏幕上的位置。
   frame: { type: Function, required: true },
 })
-const emit = defineEmits(['move'])
+const emit = defineEmits(['move', 'view', 'highlight'])
 
 let loading = null
 function loadScene() {
@@ -75,6 +75,12 @@ async function prepare(result) {
       const frame = measure()
       const rect = photoRect(result.imageWidth, result.imageHeight, frame.width, frame.height)
       return { ...rect, x: rect.x + frame.x, y: rect.y + frame.y }
+    }, (event) => {
+      if (typeof event === 'string') emit('view', event)
+      else {
+        if (event.view) emit('view', event.view)
+        emit('highlight', event.highlight)
+      }
     })
   } catch (error) {
     if (current !== generation) return
@@ -101,7 +107,15 @@ function clear() {
 }
 
 onBeforeUnmount(clear)
-defineExpose({ preload, prepare, reveal, clear })
+defineExpose({
+  preload,
+  prepare,
+  reveal,
+  clear,
+  cycleView: () => scene?.cycleView?.() || 'oblique',
+  setPan: (enabled) => scene?.setPan?.(enabled),
+  lockBall: () => scene?.lockBall?.() || 'oblique',
+})
 </script>
 
 <style scoped>

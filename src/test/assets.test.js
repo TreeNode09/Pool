@@ -97,4 +97,33 @@ describe('runtime asset download', () => {
     await loadAssets()
     expect(fetchMock).toHaveBeenCalledTimes(8)
   })
+
+  it('reads a later visit from Cache Storage', async () => {
+    const store = new Map()
+    vi.stubGlobal('caches', {
+      open: async () => ({
+        match: async (key) => (store.has(key) ? new Response(store.get(key).slice(0)) : undefined),
+        put: async (key, response) => { store.set(key, await response.arrayBuffer()) },
+        delete: async (key) => store.delete(key),
+        keys: async () => [...store.keys()].map((url) => ({ url })),
+      }),
+    })
+    vi.doMock('virtual:runtime-asset-sizes', () => ({
+      default: Object.fromEntries(Object.entries(FILES).map(([url, bytes]) => [url.slice(1), bytes.byteLength])),
+    }))
+    const fetchMock = vi.fn(async (url) => bytesResponse(FILES[url]))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const first = await import('../runtime/assets.js')
+    await first.loadAssets()
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(store.size).toBe(4)
+
+    vi.resetModules()
+    fetchMock.mockClear()
+    const second = await import('../runtime/assets.js')
+    const assets = await second.loadAssets()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(new Uint8Array(assets.model)).toEqual(FILES['/models/snooker.onnx'])
+  })
 })
