@@ -14,7 +14,7 @@
     <svg
       class="shutter-icon shutter-arrow"
       :class="{ shown: shows('arrow') }"
-      :data-motion="control.motion"
+      :data-motion="shows('arrow') ? control.motion : 'none'"
       viewBox="0 0 30 30"
       aria-hidden="true"
     >
@@ -23,7 +23,7 @@
     <svg
       class="shutter-icon shutter-retry"
       :class="{ shown: shows('retry') }"
-      :data-motion="control.motion"
+      :data-motion="shows('retry') ? control.motion : 'none'"
       viewBox="0 0 30 30"
       aria-hidden="true"
     >

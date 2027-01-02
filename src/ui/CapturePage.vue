@@ -4,12 +4,57 @@
       <header class="top">
         <BackButton @click="capture.back()" />
         <p
-          v-if="view.title.visible"
+          v-if="view.title.visible || showResultTitle"
           class="title"
-          :class="{ faded: view.title.faded }"
-          :data-motion="view.title.motion"
-        >{{ view.title.text }}</p>
+          :class="{ faded: view.title.faded && !showResultTitle, 'result-title': showResultTitle }"
+          :data-motion="showResultTitle ? resultMotion : view.title.motion"
+        >{{ showResultTitle ? '球桌' : view.title.text }}</p>
+        <button
+          v-if="view.hint.visible"
+          type="button"
+          class="hint"
+          :class="{ pressed: hintPressed, faded: view.title.faded }"
+          :data-motion="view.hint.motion"
+          aria-label="对齐说明"
+          :disabled="!view.hint.enabled"
+          v-on="hintHandlers"
+          @click="hintOpen = !hintOpen"
+        >
+          <span class="hint-icon" aria-hidden="true" v-html="infoIcon"></span>
+        </button>
+        <button
+          v-if="showResultChrome"
+          type="button"
+          class="share"
+          aria-label="分享"
+          :disabled="!resultReady"
+          :data-motion="resultMotion"
+        >
+          <span aria-hidden="true" v-html="shareIcon"></span>
+        </button>
+        <button
+          v-else-if="fullscreen && store.flow.value.state === 'result'"
+          type="button"
+          class="exit-full"
+          aria-label="退出全屏"
+          @click="exitFullscreen"
+        >
+          <span aria-hidden="true" v-html="offIcon"></span>
+        </button>
+        <button
+          v-if="showResultChrome"
+          type="button"
+          class="result-full"
+          :class="{ dim: panning }"
+          aria-label="全屏"
+          :disabled="!resultReady || panning"
+          :data-motion="resultMotion"
+          @click="enterFullscreen"
+        >
+          <span aria-hidden="true" v-html="fullIcon"></span>
+        </button>
       </header>
+      <p v-if="hintOpen && view.hint.visible" class="hint-tip">请尽量将框线对齐木边与台呢交界线</p>
 
       <div class="stage">
         <div ref="frameEl" class="frame" :class="{ gone: view.image === 'none' }">
@@ -47,9 +92,38 @@
       </footer>
     </div>
 
-    <TableScene ref="sceneEl" :control="view.scene" :frame="frameRect" @move="fade = $event" />
-    <ResultOverlay :visible="view.result.visible" />
-
+    <TableScene ref="sceneEl" :control="view.scene" :frame="frameRect" @move="fade = $event" @view="viewName = $event" @highlight="highlight = $event" />
+    <ResultOverlay :visible="resultUiVisible" :shaded="!fullscreen">
+      <template #bottom>
+        <div v-if="!fullscreen" class="result-bar" :data-motion="resultMotion">
+          <div class="result-view-slot">
+            <button
+              v-if="panning"
+              type="button"
+              class="result-lock"
+              :class="{ pressed: lockPressed }"
+              aria-label="锁定"
+              :disabled="!lockReady"
+              v-on="lockHandlers"
+              @click="lockSelected"
+            >
+              <span class="lock-icon" :class="{ ready: lockReady }" aria-hidden="true" v-html="lockViewIcon"></span>
+              <span class="lock-label" :class="{ ready: lockReady }">锁定</span>
+            </button>
+            <IconLabelButton
+              v-else
+              class="result-view"
+              :label="viewLabel"
+              :icon="viewIcon"
+              :accent="viewName !== 'custom'"
+              :control="resultViewButton"
+              @click="cycleView"
+            />
+          </div>
+          <IconLabelButton class="result-pan" label="平移" :icon="panIcon" :accent="panning" :control="resultButton" @click="togglePan" />
+        </div>
+      </template>
+    </ResultOverlay>
     <aside v-if="debug && timing.length" class="timing">
       <p v-for="mark in timing" :key="mark.label">
         {{ mark.label }} {{ mark.elapsed.toFixed(1) }}ms
@@ -60,7 +134,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import BackButton from './components/BackButton.vue'
 import IconLabelButton from './components/IconLabelButton.vue'
 import QuadEditor from './components/QuadEditor.vue'
@@ -70,9 +144,18 @@ import TableScene from './components/TableScene.vue'
 import albumIcon from './icons/album.svg?raw'
 import resetIcon from './icons/refresh.svg?raw'
 import rotateIcon from './icons/rotate.svg?raw'
+import infoIcon from './icons/info.svg?raw'
+import viewIcon from './icons/view.svg?raw'
+import toDragIcon from './icons/to-drag.svg?raw'
+import draggingIcon from './icons/dragging.svg?raw'
+import lockViewIcon from './icons/lock-view.svg?raw'
+import shareIcon from './icons/share.svg?raw'
+import fullIcon from './icons/full-screen.svg?raw'
+import offIcon from './icons/off-screen.svg?raw'
 import { photoRect } from './layout.js'
 import { MOTION, motionVars } from './motion.js'
 import { useCamera } from './use-camera.js'
+import { usePressDarken } from './press.js'
 import { useCapture } from './use-capture.js'
 
 const props = defineProps({
@@ -87,6 +170,37 @@ const stillEl = ref(null)
 const fileEl = ref(null)
 const shutterEl = ref(null)
 const sceneEl = ref(null)
+const hintOpen = ref(false)
+const viewName = ref('oblique')
+const panning = ref(false)
+const highlight = ref(-1)
+const fullscreen = ref(false)
+const resultMotion = ref('fade-in')
+const resultReady = computed(() => props.store.flow.value.state === 'result')
+// 结果页控件在镜头动画结束前开始淡入，并再延迟一小段。
+const resultFadeAt = Math.max(0, 1 - (MOTION.fade - MOTION.resultFadeDelay) / MOTION.move)
+const resultUiVisible = computed(() => {
+  const state = props.store.flow.value.state
+  if (state === 'result') return true
+  return state === 'revealing' && fade.value + 1e-6 >= resultFadeAt
+})
+const showResultTitle = computed(() => resultUiVisible.value && !fullscreen.value)
+const showResultChrome = showResultTitle
+const viewLabel = computed(() => ({ oblique: '斜俯视', top: '正俯视', custom: '自定义', locked: '锁定' }[viewName.value]))
+const panIcon = computed(() => (panning.value ? draggingIcon : toDragIcon))
+// 拖动模式里瞄准到球时，锁定按钮才可用。
+const lockReady = computed(() => panning.value && highlight.value >= 0)
+const resultButton = computed(() => ({
+  enabled: resultReady.value,
+  look: 'bright',
+  motion: 'none',
+}))
+const resultViewButton = computed(() => ({
+  enabled: resultReady.value && !panning.value,
+  look: !resultReady.value || !panning.value ? 'bright' : 'dim',
+  motion: 'none',
+}))
+const { pressed: lockPressed, handlers: lockHandlers } = usePressDarken(() => !lockReady.value)
 
 const capture = useCapture(props.store, {
   camera: useCamera(videoEl),
@@ -96,6 +210,49 @@ const capture = useCapture(props.store, {
   rotate,
 }, { debug: () => props.debug })
 const { view, photo, corners, message, flash, timing, fade } = capture
+const { pressed: hintPressed, handlers: hintHandlers } = usePressDarken(() => !view.value.hint.enabled)
+
+watch(() => view.value.hint.visible, (visible) => {
+  if (!visible) hintOpen.value = false
+})
+
+watch(() => props.store.flow.value.state, (state) => {
+  if (state === 'result') return
+  viewName.value = 'oblique'
+  panning.value = false
+  highlight.value = -1
+  fullscreen.value = false
+  resultMotion.value = 'fade-in'
+})
+
+function cycleView() {
+  viewName.value = sceneEl.value.cycleView()
+}
+
+function togglePan() {
+  panning.value = !panning.value
+  if (!panning.value) highlight.value = -1
+  sceneEl.value.setPan(panning.value)
+}
+
+function lockSelected() {
+  if (!lockReady.value) return
+  const next = sceneEl.value.lockBall()
+  if (next !== 'locked') return
+  viewName.value = next
+  panning.value = false
+  highlight.value = -1
+}
+
+function enterFullscreen() {
+  if (!resultReady.value || panning.value) return
+  fullscreen.value = true
+}
+
+function exitFullscreen() {
+  resultMotion.value = 'none'
+  fullscreen.value = false
+}
 
 watch(photo, (source) => {
   const still = stillEl.value
@@ -131,6 +288,9 @@ function onFile(event) {
 <style scoped>
 .capture {
   --shutter-size: clamp(4rem, 18vw, 5.25rem);
+  --panel-width: min(100dvw, calc(100dvh * 9 / 16));
+  --panel-height: min(100dvh, calc(var(--panel-width) * 16 / 9));
+  --panel-bottom-gap: calc((100dvh - var(--panel-height)) * 1.2 / 2.2);
   position: relative;
   box-sizing: border-box;
   height: 100dvh;
@@ -146,7 +306,7 @@ function onFile(event) {
 .panel {
   grid-row: 2;
   box-sizing: border-box;
-  width: min(100dvw, calc(100dvh * 9 / 16));
+  width: var(--panel-width);
   aspect-ratio: 9 / 16;
   max-height: 100dvh;
   display: flex;
@@ -166,8 +326,54 @@ function onFile(event) {
   pointer-events: none;
 }
 
-.top .back {
+.top .back,
+.share,
+.result-full,
+.top .exit-full {
   pointer-events: auto;
+}
+
+.share,
+.result-full,
+.top .exit-full {
+  width: 2.75rem;
+  height: 2.75rem;
+  display: grid;
+  place-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--white);
+  cursor: pointer;
+}
+
+.share,
+.top .exit-full {
+  margin-left: auto;
+}
+
+.share :deep(svg),
+.result-full :deep(svg),
+.top .exit-full :deep(svg) {
+  width: 1.5rem;
+  height: 1.5rem;
+  display: block;
+}
+
+.result-full {
+  position: absolute;
+  top: 100%;
+  right: 0.5rem;
+}
+
+.share:disabled,
+.result-full:disabled {
+  cursor: default;
+}
+
+.result-full.dim {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .title {
@@ -181,8 +387,60 @@ function onFile(event) {
   pointer-events: none;
 }
 
-.title.faded {
+.title.faded,
+.hint.faded {
   opacity: 0;
+}
+
+.hint {
+  position: absolute;
+  top: 53%;
+  left: calc(50% + 1.55rem);
+  width: 2.75rem;
+  height: 2.75rem;
+  display: grid;
+  place-items: center;
+  transform: translateY(-50%);
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--white);
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hint:disabled {
+  cursor: default;
+}
+
+.hint.pressed:not(:disabled) {
+  opacity: 0.7;
+}
+
+.hint-icon,
+.hint-icon :deep(svg) {
+  width: 1rem;
+  height: 1rem;
+  display: block;
+}
+
+.hint-tip {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: 2rem;
+  width: min(16rem, calc(100% - 2rem));
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  transform: translateX(-50%);
+  border-radius: 0.4rem;
+  background: rgb(0 0 0 / 78%);
+  color: var(--white);
+  font-size: 0.85rem;
+  line-height: 1.45;
+  text-align: center;
+  pointer-events: none;
 }
 
 .stage {
@@ -285,6 +543,99 @@ function onFile(event) {
 
 .file {
   display: none;
+}
+
+.result-bar {
+  position: relative;
+  width: var(--panel-width);
+  min-height: 5.25rem;
+  margin-inline: auto;
+  padding: 0.35rem 0 0.6rem;
+  display: flex;
+  align-items: center;
+}
+
+/* 视角按钮和锁定按钮共用 20% 处。平移时换成锁定。图标比其他按钮大，底边仍对齐。 */
+.result-view-slot {
+  --view-icon-size: 1.875rem;
+  position: absolute;
+  left: 20%;
+  height: 2.75rem;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  transform: translateX(-50%);
+}
+
+.result-view :deep(.icon),
+.result-view :deep(.icon svg),
+.lock-icon,
+.lock-icon :deep(svg) {
+  width: var(--view-icon-size);
+  height: var(--view-icon-size);
+}
+
+/* 标签对准 view.svg 里的摄像机，不对准整张 30×30 画布。 */
+.result-view :deep(.icon),
+.lock-icon {
+  transform: translateX(calc((0.5 - 18.0645 / 30) * var(--view-icon-size)));
+}
+
+.result-lock {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  display: grid;
+  place-items: center;
+  gap: 0.25rem;
+  box-sizing: border-box;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--white);
+  cursor: pointer;
+}
+
+.result-lock:disabled {
+  cursor: default;
+}
+
+.result-lock.pressed:not(:disabled) {
+  opacity: 0.7;
+}
+
+.lock-icon,
+.lock-icon :deep(svg) {
+  display: block;
+}
+
+/* 平移按钮在最小高度里垂直居中，较大的视角图标底边要落到同一条线上。 */
+.result-view :deep(.icon),
+.lock-icon {
+  margin-bottom: calc((2.75rem - 1.5rem - 0.25rem - 0.8rem) / 2);
+}
+
+/* 锁定图标里，相机部分始终是禁用外观；准星随锁定是否可用变化。 */
+.lock-icon :deep(svg > g:first-child),
+.lock-icon :deep(svg > g:nth-child(2)) {
+  opacity: 0.45;
+}
+
+.lock-icon.ready :deep(svg > g:nth-child(2)),
+.lock-label.ready {
+  opacity: 1;
+}
+
+.lock-label {
+  font-size: 0.8rem;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  opacity: 0.45;
+}
+
+.result-pan {
+  position: absolute;
+  left: 80%;
+  transform: translateX(-50%);
 }
 
 /* 过渡只在进入需要动画的状态时存在，其余切换立即生效。 */

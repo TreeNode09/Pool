@@ -1,7 +1,7 @@
 import * as THREE from 'three'
 import { describe, expect, it } from 'vitest'
-import { alignedView, createCamera, obliqueView, placeCamera, revealProgress } from '../scene/camera-path.js'
-import { buildScene, disposeScene } from '../scene/table-model.js'
+import { alignedView, createCamera, obliqueView, placeCamera, revealProgress, topView } from '../scene/camera-path.js'
+import { ballScreenRadius, buildScene, CUSHION_WIDTH, disposeScene, setBallHighlight } from '../scene/table-model.js'
 import { MOTION } from '../ui/motion.js'
 import baseline from './baseline.json'
 
@@ -21,6 +21,32 @@ describe('scene camera path', () => {
       expect(Math.abs((ndc.x + 1) / 2 * pose.width - corners[index][0])).toBeLessThan(5)
       expect(Math.abs((1 - ndc.y) / 2 * pose.height - corners[index][1])).toBeLessThan(5)
     })
+  })
+
+  it('keeps the near end of the oblique view at the bottom of the top view', () => {
+    const oblique = obliqueView(TABLE.length, TABLE.width, 0.5)
+    const top = topView(TABLE.length, TABLE.width, 0.5)
+    const screenY = (view, x) => {
+      const camera = createCamera()
+      camera.up.copy(view.up)
+      camera.position.copy(view.position)
+      camera.quaternion.copy(view.quaternion)
+      camera.aspect = 0.5
+      camera.updateProjectionMatrix()
+      camera.updateMatrixWorld(true)
+      return new THREE.Vector3(x, 0, 0).project(camera).y
+    }
+    expect(screenY(oblique, -TABLE.length / 2)).toBeLessThan(0)
+    expect(screenY(top, -TABLE.length / 2)).toBeLessThan(0)
+  })
+
+  it('places the top view above the table', () => {
+    const view = topView(TABLE.length, TABLE.width, 0.5)
+    expect(view.position.x).toBeLessThan(0)
+    expect(Math.abs(view.position.x)).toBeLessThan(view.position.z * 0.01)
+    expect(view.position.y).toBeCloseTo(0)
+    expect(view.position.z).toBeGreaterThan(TABLE.length)
+    expect(view.up.z).toBeCloseTo(1)
   })
 
   it('fits the oblique view to the screen shape', () => {
@@ -55,5 +81,71 @@ describe('scene camera path', () => {
       return meshes
     }
     expect(count([{ color: '#f00', tableX: 0.5, tableY: 1 }])).toBe(count([]) + 1)
+  })
+
+  it('measures the ball silhouette from an oblique camera', () => {
+    const camera = createCamera()
+    const view = obliqueView(TABLE.length, TABLE.width, 0.5)
+    placeCamera(camera, view, view, 1)
+    camera.aspect = 0.5
+    camera.updateProjectionMatrix()
+    camera.updateMatrixWorld(true)
+    const radius = TABLE.ballOnWidth * TABLE.width / 2
+    const center = new THREE.Vector3(0, 0, radius)
+    const silhouette = ballScreenRadius(camera, center, radius, 400, 800)
+    const alongX = center.clone()
+    alongX.x += radius
+    const projected = center.clone().project(camera)
+    const edge = alongX.project(camera)
+    const axisRadius = Math.hypot((edge.x - projected.x) * 0.5 * 400, (edge.y - projected.y) * 0.5 * 800)
+    expect(silhouette).toBeGreaterThan(1)
+    expect(Math.abs(silhouette - axisRadius)).toBeGreaterThan(0.2)
+  })
+
+  it('places a screen-sized ring on the highlighted ball', () => {
+    const scene = buildScene({
+      table: TABLE,
+      balls: [{ color: '#f00', tableX: 0.5, tableY: 1 }],
+    })
+    const camera = createCamera()
+    const view = obliqueView(TABLE.length, TABLE.width, 0.5)
+    placeCamera(camera, view, view, 1)
+    camera.aspect = 0.5
+    camera.updateProjectionMatrix()
+    camera.updateMatrixWorld(true)
+    setBallHighlight(scene, 0, camera, 400, 800)
+    const outline = scene.children.find((child) => child.userData?.outline).userData.outline
+    const ball = scene.children.find((child) => child.userData?.balls).userData.balls[0]
+    const radius = TABLE.ballOnWidth * TABLE.width / 2
+    expect(outline.visible).toBe(true)
+    expect(outline.geometry.type).toBe('RingGeometry')
+    expect(outline.geometry.parameters.innerRadius).toBeGreaterThan(radius * 0.98)
+    expect(outline.geometry.parameters.outerRadius).toBeGreaterThan(outline.geometry.parameters.innerRadius)
+    expect(outline.position.distanceTo(ball.position)).toBeLessThan(radius)
+    setBallHighlight(scene, -1, camera, 400, 800)
+    expect(outline.visible).toBe(false)
+    disposeScene(scene)
+  })
+
+  it('adds a raised cloth cushion inside the wooden rails', () => {
+    const scene = buildScene({ table: TABLE, balls: [] })
+    const cushions = []
+    scene.traverse((child) => {
+      if (child.isMesh && child.position.z === 18) cushions.push(child)
+    })
+    expect(cushions).toHaveLength(4)
+    disposeScene(scene)
+  })
+
+  it('keeps the pan target inside the raised cushions', () => {
+    const scene = buildScene({ table: TABLE, balls: [] })
+    const table = scene.children.find((child) => child.userData?.balls)
+    expect(table.userData.panLimit).toEqual({
+      x: TABLE.length / 2 - CUSHION_WIDTH,
+      y: TABLE.width / 2 - CUSHION_WIDTH,
+    })
+    expect(table.userData.pivot.material.opacity).toBe(0.7)
+    expect(table.userData.pivot.material.transparent).toBe(true)
+    disposeScene(scene)
   })
 })

@@ -68,12 +68,21 @@ export function fakeStream() {
 export function fakeScene() {
   return {
     reveal: vi.fn((timing, onProgress) => new Promise((resolve) => {
+      const lead = Math.max(0, timing.move - timing.fade + (timing.resultFadeDelay || 0))
+      setTimeout(() => {
+        onProgress({ scan: 1, move: timing.move ? lead / timing.move : 1, done: false })
+      }, timing.scanHold + timing.scan + lead)
       setTimeout(() => {
         onProgress({ scan: 1, move: 1, done: true })
         resolve()
       }, REVEAL_MS)
     })),
     dispose: vi.fn(),
+    cycleView: vi.fn()
+      .mockReturnValueOnce('top')
+      .mockReturnValue('custom'),
+    setPan: vi.fn(),
+    lockBall: vi.fn(() => 'locked'),
   }
 }
 

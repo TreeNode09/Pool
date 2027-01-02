@@ -39,7 +39,7 @@ export function loadAssets() {
   return pending
 }
 
-// 初始化结束后丢掉主线程上的字节。之后再要（线程崩溃重建）就重新下载。
+// 初始化结束后丢掉主线程上的字节。之后再要（线程崩溃重建）时从缓存读取。
 export function releaseAssets() {
   downloaded.clear()
   pending = null
@@ -72,17 +72,26 @@ function publish(loaded) {
 }
 
 async function download({ path, error: message }) {
-  const cached = downloaded.get(path)
-  if (cached) {
-    report(path, cached.byteLength)
-    return cached
+  const memory = downloaded.get(path)
+  if (memory) {
+    report(path, memory.byteLength)
+    return memory
   }
 
   const url = `${import.meta.env.BASE_URL}${path}`
+  const expected = sizes[path] || 0
+  const cached = await readCache(url, expected)
+  if (cached) {
+    report(path, cached.byteLength)
+    downloaded.set(path, cached)
+    return cached
+  }
+
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      const buffer = await readResponse(url, message, sizes[path] || 0, (loaded) => report(path, loaded))
+      const buffer = await readResponse(url, message, expected, (loaded) => report(path, loaded))
       downloaded.set(path, buffer)
+      await writeCache(url, buffer, expected)
       return buffer
     } catch (error) {
       report(path, 0)
@@ -91,6 +100,50 @@ async function download({ path, error: message }) {
     }
   }
   throw new Error(message)
+}
+
+// 缓存键带上构建时的文件大小。文件更新后大小通常会变，旧缓存自然失效。
+function cacheKey(url, size) {
+  return `${url}?size=${size}`
+}
+
+async function openCache() {
+  if (!globalThis.caches) return null
+  try {
+    return await caches.open('pool-runtime')
+  } catch {
+    return null
+  }
+}
+
+async function readCache(url, size) {
+  const cache = await openCache()
+  if (!cache || !size) return null
+  try {
+    const hit = await cache.match(cacheKey(url, size))
+    if (!hit) return null
+    const buffer = await hit.arrayBuffer()
+    if (buffer.byteLength === size) return buffer
+    await cache.delete(cacheKey(url, size))
+  } catch {
+    // 读缓存失败就重新下载。
+  }
+  return null
+}
+
+async function writeCache(url, buffer, size) {
+  if (!size || buffer.byteLength !== size) return
+  const cache = await openCache()
+  if (!cache) return
+  try {
+    const keys = await cache.keys()
+    await Promise.all(keys
+      .filter((request) => request.url.startsWith(new URL(url, location.href).href) && !request.url.endsWith(`size=${size}`))
+      .map((request) => cache.delete(request)))
+    await cache.put(cacheKey(url, size), new Response(buffer.slice(0)))
+  } catch {
+    // 空间不足时跳过缓存，不影响本次使用。
+  }
 }
 
 async function readResponse(url, message, expected, onProgress) {

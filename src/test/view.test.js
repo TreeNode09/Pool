@@ -37,6 +37,7 @@ describe('flow view', () => {
     expect(result.album.enabled).toBe(true)
     expect(result.title.visible).toBe(false)
     expect(result.reset.visible).toBe(false)
+    expect(result.hint.visible).toBe(false)
   })
 
   it('still allows picking a photo without a camera', () => {
@@ -63,6 +64,7 @@ describe('flow view', () => {
     expect(result.quad).toMatchObject({ handles: true, editable: false })
     expect(result.shutter.enabled).toBe(false)
     expect(result.reset.enabled).toBe(false)
+    expect(result.hint).toMatchObject({ visible: true, enabled: false, motion: 'fade-in' })
   })
 
   it('enables all controls while adjusting', () => {
@@ -71,6 +73,7 @@ describe('flow view', () => {
     expect(result.reset.enabled).toBe(true)
     expect(result.rotate.enabled).toBe(true)
     expect(result.quad).toMatchObject({ editable: true, handles: true, invalid: false })
+    expect(result.hint.enabled).toBe(true)
   })
 
   it('marks an invalid quad and blocks confirming', () => {
@@ -106,6 +109,7 @@ describe('flow view', () => {
     expect(result.reset).toMatchObject({ visible: true, look: 'dim', motion: 'fade' })
     expect(result.shutter).toMatchObject({ mode: 'detecting', enabled: false })
     expect(result.quad).toMatchObject({ visible: true, editable: false, handles: false })
+    expect(result.hint).toMatchObject({ visible: true, enabled: false, motion: 'fade' })
   })
 
   it('splits the reveal into expanding and collapsing', () => {
